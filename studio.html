@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<!-- ═══════════════════════════════════════════════════════════════════
+  studio.html — استودیوی نسل جدید Azadi BotMaker (فاز ۳ — بازطراحی UI/UX)
+  محیط اصلی کاربر با سه سطح تعامل: ساده / بصری پیشرفته / توسعه و خطایابی.
+  این صفحه کاملاً افزوده است (قاعده فاز ۲: فقط افزودن) و index.html فعلی
+  بدون تغییر باقی می‌ماند تا مهاجرت تدریجی امکان‌پذیر باشد (تصمیم D8).
+  اتصال قراردادی:
+    • پالت اجزا از رجیستری واقعی ساخته می‌شود (/api/v2/registry در آینده،
+      /api/caps امروز، تصویر داخلی فقط در حالت نمونه‌اولیه).
+    • هر تغییر به مدل پروژه استاندارد (PDM 2) تبدیل و برای ذخیره به
+      کانفیگ v1 تبدیل می‌شود (PUT /api/bots/<id>/config).
+    • اجرای آزمایشی فقط در محیط Prototype (engine.js) — بدون سرور.
+═══════════════════════════════════════════════════════════════════ -->
+<html lang="fa" dir="rtl" data-theme="dark">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<meta name="color-scheme" content="dark light">
+<title>استودیو — آزادی بات‌ساز</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<style>
+@font-face{font-family:Vazirmatn;src:url(static/studio2/fonts/Vazirmatn-Regular.ttf)format("truetype");font-weight:400;font-display:swap}
+@font-face{font-family:Vazirmatn;src:url(static/studio2/fonts/Vazirmatn-Medium.ttf)format("truetype");font-weight:500;font-display:swap}
+@font-face{font-family:Vazirmatn;src:url(static/studio2/fonts/Vazirmatn-Bold.ttf)format("truetype");font-weight:700;font-display:swap}
+</style>
+<link rel="stylesheet" href="static/studio2/studio.css">
+</head>
+<body>
+<div id="stApp" class="st-app" data-mode="visual">
+  <!-- نوار بالایی: نام ربات، وضعیت ذخیره، انتشار -->
+  <header class="st-top" id="stTop"></header>
+  <!-- بدنه سه‌ستونه: پالت | بوم | اینسپکتور -->
+  <div class="st-body">
+    <aside class="st-side st-palette" id="stPalette" data-open="false" aria-label="اجزای ربات"></aside>
+    <main class="st-main" id="stMain">
+      <div class="st-canvas-wrap" id="stCanvasWrap">
+        <div class="st-canvas" id="stCanvas" tabindex="0" role="application" aria-label="بوم طراحی جریان"></div>
+      </div>
+      <div class="st-simple" id="stSimple" hidden></div>
+    </main>
+    <aside class="st-side st-inspector" id="stInspector" data-open="false" aria-label="تنظیمات"></aside>
+  </div>
+  <!-- نوار پایین جمع‌شونده: خطاها و اجرای آزمایشی -->
+  <section class="st-console" id="stConsole" aria-label="خطاها و اجرای آزمایشی"></section>
+  <div class="st-toast" id="stToast" role="status" aria-live="polite"></div>
+  <div class="st-scrim" id="stScrim" hidden></div>
+</div>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<script>
+/* نمایش خطای رابط روی صفحه به‌جای صفحه خالی (الگوی پروژه) */
+window.addEventListener("error", function(e){
+  var b = document.getElementById("stFatal");
+  if(!b){ b = document.createElement("div"); b.id = "stFatal";
+    b.style.cssText = "position:fixed;inset-inline:8px;top:8px;z-index:99999;background:#c0392b;color:#fff;font:12px/1.7 Vazirmatn,Tahoma;padding:8px 12px;border-radius:10px;direction:rtl;white-space:pre-wrap";
+    document.body.appendChild(b); }
+  b.textContent = "خطای رابط: " + (e.message || "نامشخص") + " — " + String(e.filename||"").split("/").pop() + ":" + e.lineno;
+});
+window.addEventListener("unhandledrejection", function(e){ window.dispatchEvent(new ErrorEvent("error", {message: (e.reason && e.reason.message) || "خطای شبکه"})); });
+</script>
+<script src="static/studio2/registry.js"></script>
+<script src="static/studio2/model.js"></script>
+<script src="static/studio2/forms.js"></script>
+<script src="static/studio2/canvas.js"></script>
+<script src="static/studio2/engine.js"></script>
+<script src="static/studio2/app.js"></script>
+<script>STApp.boot(document.getElementById("stApp"));</script>
+</body>
+</html>

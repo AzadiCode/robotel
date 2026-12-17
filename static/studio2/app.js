@@ -1,0 +1,1284 @@
+/* ═══════════════════════════════════════════════════════════════════
+   app.js — پوستهٔ استودیو (فاز ۳)
+   سه حالت در یک محیط: ساده / بصری پیشرفته / توسعه و خطایابی.
+   نوار بالا (نام، وضعیت ذخیره، انتشار) + پالت (رجیستری) + بوم/فهرست +
+   اینسپکتور (فرم Schema) + نوار پایین (خطاها و اجرای آزمایشی).
+   قاعده: هیچ منطق اجرایی موازی — همهٔ تغییرات به مدل پروژه (PDM 2)
+   تبدیل و برای ذخیره به کانفیگ v1 ترجمه می‌شود.
+═══════════════════════════════════════════════════════════════════ */
+"use strict";
+
+const STApp = {
+  root: null, mode: "visual", sel: [],
+  botId: null, live: false,
+  _saveT: null, _dirty: false, _saved: true,
+  run: null,           /* اجرای آزمایشی جاری */
+  runTimer: null,
+
+  /* ═══════════ راه‌اندازی ═══════════ */
+  async boot(root){
+    this.root = root;
+    this.top = root.querySelector("#stTop");
+    this.palette = root.querySelector("#stPalette");
+    this.main = root.querySelector("#stMain");
+    this.canvasWrap = root.querySelector("#stCanvasWrap");
+    this.canvasEl = root.querySelector("#stCanvas");
+    this.simpleEl = root.querySelector("#stSimple");
+    this.inspector = root.querySelector("#stInspector");
+    this.consoleEl = root.querySelector("#stConsole");
+    this.toastEl = root.querySelector("#stToast");
+    this.scrim = root.querySelector("#stScrim");
+
+    /* تم */
+    const savedTheme = localStorage.getItem("azadi.studio2.theme");
+    const tgTheme = window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp.colorScheme;
+    document.documentElement.dataset.theme = savedTheme || (tgTheme === "light" ? "light" : "dark");
+
+    await STReg.load();
+    this.live = STReg.live;
+    this.botId = new URLSearchParams(location.search).get("bot");
+
+    STCanvas.init(this.canvasEl, {
+      app: this,
+      onSelect: ids => this.select(ids),
+      onOpenNode: id => { this.select([id]); this.openInspector(); },
+      onPaletteDrop: (kind, data, pos) => this.onPaletteDrop(kind, data, pos),
+      toast: (m, k) => this.toast(m, k),
+      saveCam: cam => { if(STModel.doc){ STModel.doc.view.cam = {x: cam.x, y: cam.y, z: cam.z}; this.markDraft(); } },
+    });
+
+    this.renderTop();
+    this.renderPalette();
+    this.renderConsole();
+
+    /* بارگذاری پروژه */
+    let doc = null;
+    if(this.botId && this.live){
+      doc = await this.loadFromServer(this.botId);
+    }
+    if(!doc){
+      const draft = this.readDraft();
+      if(draft){ doc = draft; this.toast("پیش‌نویس ذخیره‌شده بازیابی شد", "ok"); }
+    }
+    if(!doc) doc = STModel.blank("ربات تازه");
+    STModel.load(doc);
+    if(doc.view && doc.view.cam) STCanvas.loadCam(doc.view.cam);
+    else if(Object.keys(doc.workflows[0].nodes).length) setTimeout(() => STCanvas.fit(), 50);
+
+    STModel.on("change", () => this.onModelChange());
+    this.bindGlobalKeys();
+    this.scrim.onclick = () => { if(Date.now() - (this._openedAt || 0) > 280) this.closeDrawers(); };
+    this.renderAll();
+    if(!Object.keys(STModel.nodes).length && !doc._restored) setTimeout(() => this.showWelcome(), 300);
+  },
+
+  /* ═══════════ نوار بالا ═══════════ */
+  renderTop(){
+    const t = this.top;
+    t.innerHTML = "";
+    const mk = (html, cls, title) => {
+      const b = document.createElement("button");
+      b.className = cls; b.innerHTML = html; b.title = title || "";
+      b.setAttribute("aria-label", title || "");
+      return b;
+    };
+    /* برند */
+    const brand = document.createElement("div");
+    brand.className = "brand";
+    brand.innerHTML = '<span class="logo"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="#fff" stroke-width="2"><path d="M4 7a3 3 0 0 1 3-3h10a3 3 0 0 1 3 3v8a3 3 0 0 1-3 3H9l-4 4v-4h1a3 3 0 0 1-3-3z"/></svg></span><span>استودیو<small>آزادی</small></span>';
+    t.appendChild(brand);
+
+    /* نام پروژه */
+    this.nameInput = document.createElement("input");
+    this.nameInput.className = "proj-name";
+    this.nameInput.value = STModel.doc ? STModel.doc.meta.name : "";
+    this.nameInput.setAttribute("aria-label", "نام ربات");
+    this.nameInput.onchange = () => { STModel.setMeta({name: this.nameInput.value.trim() || "ربات تازه"}); };
+    t.appendChild(this.nameInput);
+
+    /* وضعیت ذخیره */
+    this.saveState = document.createElement("span");
+    this.saveState.className = "save-state";
+    this.saveState.dataset.s = "saved";
+    t.appendChild(this.saveState);
+
+    const sp = document.createElement("span");
+    sp.className = "spacer";
+    t.appendChild(sp);
+
+    /* سوییچ حالت */
+    this.segMode = document.createElement("div");
+    this.segMode.className = "seg";
+    this.segMode.setAttribute("role", "group");
+    this.segMode.setAttribute("aria-label", "حالت استودیو");
+    [["simple", "ساده"], ["visual", "پیشرفته"], ["debug", "خطایابی"]].forEach(([k, lb]) => {
+      const b = document.createElement("button");
+      b.textContent = lb;
+      b.dataset.mode = k;
+      b.setAttribute("aria-pressed", String(this.mode === k));
+      b.onclick = () => this.setMode(k);
+      this.segMode.appendChild(b);
+    });
+    t.appendChild(this.segMode);
+
+    /* ابزارها */
+    this.btnUndo = mk(STForms.ic("undo", 15), "iconbtn desk-only", "واگرد (Ctrl+Z)");
+    this.btnUndo.onclick = () => this.undo();
+    this.btnRedo = mk(STForms.ic("redo", 15), "iconbtn desk-only", "بازانجام (Ctrl+Shift+Z)");
+    this.btnRedo.onclick = () => this.redo();
+    this.btnUndo.style.marginInlineStart = "10px";
+    t.appendChild(this.btnUndo); t.appendChild(this.btnRedo);
+
+    this.btnEvents = mk(STForms.ic("timer", 15) + '<b class="cs-count" data-s="ok" style="position:absolute;transform:translate(14px,-10px);font-size:9px">0</b>', "iconbtn t-optional", "رویدادها و ماشه‌ها");
+    this.btnEvents.style.position = "relative";
+    this.btnEvents.onclick = () => this.showEvents();
+    t.appendChild(this.btnEvents);
+    this.btnData = mk(STForms.ic("vars", 15), "iconbtn t-optional", "متغیرها و جداول");
+    this.btnData.onclick = () => this.showData();
+    t.appendChild(this.btnData);
+    this.btnImport = mk(STForms.ic("down", 15), "iconbtn t-optional", "بارگذانی پروژه (فایل)");
+    this.btnImport.onclick = () => this.importFile();
+    t.appendChild(this.btnImport);
+    this.btnExport = mk(STForms.ic("up", 15), "iconbtn t-optional", "خروجی گرفتن از پروژه");
+    this.btnExport.onclick = () => this.exportFile();
+    t.appendChild(this.btnExport);
+    this.btnTheme = mk(STForms.ic(document.documentElement.dataset.theme === "dark" ? "sun" : "moon", 15), "iconbtn", "تغییر روشن/تاریک");
+    this.btnTheme.onclick = () => {
+      const cur = document.documentElement.dataset.theme;
+      const next = cur === "dark" ? "light" : "dark";
+      document.documentElement.dataset.theme = next;
+      localStorage.setItem("azadi.studio2.theme", next);
+      this.btnTheme.innerHTML = STForms.ic(next === "dark" ? "sun" : "moon", 15);
+    };
+    t.appendChild(this.btnTheme);
+
+    /* انتشار */
+    this.btnPublish = document.createElement("button");
+    this.btnPublish.className = "btn btn-primary";
+    this.btnPublish.innerHTML = STForms.ic("rocket", 14) + '<span class="lbl">انتشار</span>';
+    this.btnPublish.onclick = () => this.publish();
+    t.appendChild(this.btnPublish);
+
+    /* دکمه‌های موبایل */
+    this.btnPal = mk(STForms.ic("search", 15), "iconbtn mob-only", "اجزا");
+    this.btnPal.onclick = () => this.toggleDrawer("pal");
+    this.btnPal.style.gridArea = "auto";
+    this.btnIns = mk(STForms.ic("gear", 15), "iconbtn mob-only", "تنظیمات");
+    this.btnIns.onclick = () => this.toggleDrawer("ins");
+    t.appendChild(this.btnPal); t.appendChild(this.btnIns);
+    /* نمایش/پنهان‌سازی دکمه‌های موبایل با CSS (media query) مدیریت می‌شود */
+
+    this.refreshTop();
+  },
+  refreshTop(){
+    if(!this.saveState) return;
+    const s = this._saved ? (this._dirty ? "dirty" : "saved") : "saving";
+    this.saveState.dataset.s = this._saveErr ? "error" : (this._dirty ? "dirty" : "saved");
+    this.saveState.innerHTML = '<span class="dot"></span><span class="lbl">' + ({
+      saved: this.live ? "ذخیره‌شده در سرور" : "ذخیره‌شده (محلی)",
+      dirty: "در حال ذخیره…", saving: "در حال ذخیره…", error: "خطا در ذخیره",
+    })[this._saveErr ? "error" : (this._dirty ? "dirty" : "saved")] + "</span>";
+    this.btnUndo.disabled = !STModel.undoStack.length;
+    this.btnRedo.disabled = !STModel.redoStack.length;
+    const nEv = (STModel.doc ? STModel.doc.events : []).length + (STModel.doc && STModel.doc.bot.runtime.start ? 1 : 0);
+    this.btnEvents.querySelector(".cs-count").textContent = String(nEv);
+    if(this.nameInput && STModel.doc && this.nameInput.value !== STModel.doc.meta.name && document.activeElement !== this.nameInput)
+      this.nameInput.value = STModel.doc.meta.name;
+  },
+
+  setMode(m){
+    this.mode = m;
+    this.root.dataset.mode = m;
+    this.segMode.querySelectorAll("button").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.mode === m)));
+    this.canvasWrap.hidden = m === "simple";
+    this.simpleEl.hidden = m !== "simple";
+    if(m !== "simple") setTimeout(() => STCanvas.render(), 20);
+    if(m === "debug") this.ensureTestUI();
+    this.renderAll();
+  },
+
+  /* ═══════════ پالت ═══════════ */
+  renderPalette(){
+    const pal = this.palette;
+    pal.innerHTML = "";
+    const head = document.createElement("div");
+    head.className = "pal-head";
+    head.innerHTML = '<div class="pal-search"><span class="ic">' + STForms.ic("search", 14) + "</span>" +
+      '<input type="text" placeholder="جستجوی جزء… (Ctrl+F)" aria-label="جستجوی اجزا"></div>';
+    const inp = head.querySelector("input");
+    inp.oninput = () => this.filterPalette(inp.value.trim());
+    pal.appendChild(head);
+    this.palList = document.createElement("div");
+    this.palList.className = "pal-list";
+    pal.appendChild(this.palList);
+    this.buildPaletteItems("");
+
+    const hint = document.createElement("div");
+    hint.className = "pal-drop-hint";
+    hint.textContent = "جزء را بکشید و روی بوم رها کنید؛ یا کلیک کنید تا افزوده شود.";
+    pal.appendChild(hint);
+  },
+  buildPaletteItems(q){
+    const list = this.palList;
+    list.innerHTML = "";
+    const ql = q.toLowerCase();
+    let any = false;
+    STReg.palette.forEach(cat => {
+      const items = cat.items.filter(it => !q || it.title.toLowerCase().includes(ql) || it.desc.toLowerCase().includes(ql) || (STReg.type(it.type || "") || {}).title?.toLowerCase().includes(ql));
+      if(!items.length) return;
+      any = true;
+      const box = document.createElement("div");
+      box.className = "pal-cat";
+      box.innerHTML = "<h3>" + STForms.ic(cat.icon, 13) + STForms.esc(cat.title) + '<span class="cnt">' + items.length + "</span></h3>";
+      items.forEach(it => {
+        const el = document.createElement("div");
+        el.className = "pal-item";
+        el.tabIndex = 0;
+        el.setAttribute("role", "button");
+        const T = it.type ? STReg.type(it.type) : null;
+        el.innerHTML = '<span class="p-ic">' + STForms.ic(it.icon || (T ? T.icon : "box"), 16) + "</span>" +
+          "<span><b>" + STForms.esc(it.title) + (it.compat === "pdm2" ? ' <span class="badge-new">نسخه ۲</span>' : "") + "</b><span>" + STForms.esc(it.desc) + "</span></span>";
+        el.draggable = true;
+        el.addEventListener("dragstart", e => {
+          e.dataTransfer.setData("text/pal-kind", it.kind);
+          e.dataTransfer.setData("text/pal-data", JSON.stringify(it));
+          e.dataTransfer.effectAllowed = "copy";
+        });
+        el.addEventListener("click", () => this.onPaletteClick(it));
+        el.addEventListener("keydown", e => { if(e.key === "Enter" || e.key === " ") { e.preventDefault(); this.onPaletteClick(it); } });
+        box.appendChild(el);
+      });
+      list.appendChild(box);
+    });
+    if(!any) list.innerHTML = '<div class="pal-empty">چیزی پیدا نشد؛ عبارت دیگری امتحان کنید.</div>';
+  },
+  filterPalette(q){ this.buildPaletteItems(q); },
+
+  onPaletteClick(it){
+    if(it.kind === "node"){
+      let pos = {x: 80, y: 60};
+      if(this.mode !== "simple") pos = this.freePos();
+      this.addNodeFromItem(it, pos);
+    } else if(it.kind === "binding"){
+      this.showEvents(it.ev);
+    } else if(it.kind === "port"){
+      if(!this.sel.length){ this.toast("اول یک نود روی بوم انتخاب کن", "err"); return; }
+      this.addPortToNode(this.sel[0], it.port);
+    } else if(it.kind === "action"){
+      this.runAction(it.act);
+    }
+    this.closeDrawers();
+  },
+  /* یافتن جای خالی بدون همپوشانی با نودهای موجود (جستجوی حلقه‌ای) */
+  freePos(){
+    const r = this.canvasEl.getBoundingClientRect();
+    const c = STCanvas.toWorld(r.left + r.width * 0.5, r.top + 90);
+    let x = Math.round(c.x - 115), y = Math.round(c.y);
+    const collides = (px, py) => Object.keys(STModel.nodes).some(id => {
+      const p = STCanvas.posOf(id);
+      const el = STCanvas.world.querySelector('.node[data-id="' + id + '"]');
+      const w = el ? el.offsetWidth : 230, h = el ? el.offsetHeight : 130;
+      return Math.abs(p.x - px) < w + 36 && Math.abs(p.y - py) < h + 28;
+    });
+    if(!collides(x, y)) return {x, y};
+    for(let ring = 1; ring < 9; ring++){
+      for(let i = -ring; i <= ring; i++){
+        const cands = [
+          {x: x + i * 285, y: y - ring * 205}, {x: x + i * 285, y: y + ring * 205},
+          {x: x - ring * 285, y: y + i * 205}, {x: x + ring * 285, y: y + i * 205},
+        ];
+        for(const cd of cands) if(!collides(cd.x, cd.y)) return cd;
+      }
+    }
+    return {x: x + 46, y: y + 42};
+  },
+  onPaletteDrop(kind, data, pos){
+    let it;
+    try{ it = JSON.parse(data); }catch(_){ return; }
+    if(kind === "node") this.addNodeFromItem(it, pos);
+    else this.onPaletteClick(it);
+  },
+  addNodeFromItem(it, pos){
+    const T = STReg.type(it.type);
+    if(!T) return;
+    const preset = it.preset;
+    const settings = {}, on_entry = [];
+    if(preset === "photo") settings.photo = "";
+    if(preset === "board") settings.board = {var: "", top: 10, label: "برترین‌ها"};
+    if(preset === "list") settings.list = {table: null, scope: "my", limit: 5, line: "#{n} · {item}"};
+    if(preset === "share"){ /* دکمهٔ دعوت روی نود تازه */ }
+    if(preset === "ticket") settings.ticket = true;
+    if(["set","add","random","pick","calc","remind","notify","fetch","db_add","db_get","disc","sub_add","sub_del"].includes(preset))
+      on_entry.push(STForms.newOp(preset));
+    const id = STModel.addNode(it.type, {
+      title: it.title || T.title, preset, settings: Object.keys(settings).length ? settings : undefined,
+      on_entry: on_entry.length ? on_entry : undefined, pos,
+    });
+    /* دکمهٔ دعوت برای پریست share */
+    if(preset === "share"){
+      STModel.addPort(id, {id: "btn_0_0", mode: "user", kind: "share", label: "دعوت دوستان", target: "", ops: []});
+    }
+    /* حالت ساده: اتصال خودکار به انتهای زنجیره */
+    if(this.mode === "simple") this.autoConnectEnd(id);
+    this.select([id]);
+    if(this.mode === "simple") this.openInspector();
+    this.toast(T.title + " افزوده شد", "ok");
+  },
+  autoConnectEnd(id){
+    const chain = this.simpleChain();
+    const last = chain[chain.length - 1];
+    if(!last || last === id) return;
+    const n = STModel.node(last);
+    const T = STReg.type(n.type);
+    if(!T) return;
+    if(T.ports.next && !n.next){ STModel.updateNode(last, {next: id}); return; }
+    if(T.ports.user){
+      const free = (n.outputs || []).find(p => p.mode === "user" && !p.target && p.kind === "goto" && !p.pay);
+      if(free){ STModel.updatePort(last, free.id, {target: id}); return; }
+      const btns = (n.outputs || []).filter(p => p.mode === "user");
+      if(btns.length < 18){ STModel.addPort(last, {id: "btn_0_" + (btns.length + 1), mode: "user", kind: "goto", label: "ادامه", target: id, ops: []}); return; }
+    }
+  },
+
+  addPortToNode(nodeId, portKind){
+    const n = STModel.node(nodeId);
+    if(!n) return;
+    if(portKind === "pay"){
+      STModel.addPort(nodeId, {id: "btn_9_0", mode: "user", kind: "pay", label: "پرداخت", target: null, ops: [], pay: {stars: 50, title: "", desc: "", text: "", goto: null}});
+      this.toast("دکمهٔ پرداخت افزوده شد — جزئیاتش را در همین فرم کامل کن", "ok");
+    } else {
+      STForms.addUserPort(n, this);
+    }
+    this.renderInspector();
+  },
+
+  runAction(act){
+    if(act === "health"){
+      this.openConsole("issues");
+      this.toast(STModel.issues().length ? STModel.issues().length + " مورد پیدا شد (پایین صفحه)" : "هیچ مشکلی پیدا نشد", "ok");
+    } else if(act === "export"){
+      this.exportFile();
+    } else if(act === "versions"){
+      this.toast(this.live ? "تاریخچه نسخه‌ها در حالت زنده از سرور خوانده می‌شود (PUT/versions)" : "در محیط نمونه‌اولیه، از خروجی فایل برای نگه‌داشتن نسخه استفاده کن", "");
+    } else if(act === "data"){
+      this.showData();
+    } else if(act === "staff"){
+      this.showStaff();
+    } else if(act === "integrations"){
+      this.toast("گاوصندوق اعتبارنامه‌ها در فاز ۶ سند معماری فعال می‌شود؛ الان اعتبارنامه‌ای در ساختار جریان ذخیره نمی‌شود", "");
+    }
+  },
+
+  /* ═══════════ حالت ساده ═══════════ */
+  simpleChain(){
+    /* زنجیرهٔ خطی اصلی به‌ترتیب طبیعی */
+    const nodes = STModel.nodes;
+    const order = [];
+    const seen = new Set();
+    const rt = STModel.doc.bot.runtime;
+    const start = (rt.start && nodes[rt.start]) ? rt.start : STModel.wf.entry;
+    const visit = id => {
+      if(!id || !nodes[id] || seen.has(id)) return;
+      seen.add(id);
+      order.push(id);
+      const n = nodes[id];
+      if(n.next) visit(n.next);
+      else {
+        const first = (n.outputs || []).find(p => p.goto || (p.pay && p.pay.goto));
+        if(first) visit(first.kind === "pay" ? first.pay.goto : first.goto);
+      }
+    };
+    visit(start);
+    Object.keys(nodes).forEach(id => { if(!seen.has(id)) visit(id); });
+    return order;
+  },
+  renderSimple(){
+    const box = this.simpleEl.querySelector(".wrap");
+    if(!box){ this.simpleEl.innerHTML = '<div class="wrap"></div>'; }
+    const wrap = this.simpleEl.querySelector(".wrap");
+    wrap.innerHTML = "";
+    const chain = this.simpleChain();
+    const h = document.createElement("h2");
+    h.textContent = "مراحل ربات به ترتیب اجرا — با کلیک ویرایش کن؛ با «+» مرحلهٔ تازه اضافه کن";
+    wrap.appendChild(h);
+    if(!chain.length){
+      const e = document.createElement("div");
+      e.className = "cs-empty";
+      e.textContent = "هنوز مرحله‌ای نیست. با دکمهٔ زیر اولین پیام را بساز.";
+      wrap.appendChild(e);
+    }
+    chain.forEach((id, i) => {
+      const n = STModel.node(id);
+      const T = STReg.type(n.type) || {};
+      const step = document.createElement("div");
+      step.className = "step" + (this.sel.includes(id) ? " sel" : "");
+      step.tabIndex = 0;
+      step.setAttribute("role", "button");
+      step.setAttribute("aria-label", "مرحله " + (i + 1) + ": " + (n.title || ""));
+      const desc = (n.settings && n.settings.text) || (n.on_entry && n.on_entry.length ? n.on_entry.map(o => (ST_OPS[o.op] || {}).fa).join(" + ") : "") || "…";
+      const branches = (n.outputs || []).filter(p => STModel._portTarget(p) || ["alert","copy","share","url","channel","app","contact","location","inline"].includes(p.kind));
+      step.innerHTML =
+        '<span class="s-n">' + (i + 1) + '</span>' +
+        '<span class="s-ic" style="background:' + (T.color || "#4da3ff") + '">' + STForms.ic(T.icon || "box", 15) + "</span>" +
+        '<span class="s-b"><b>' + STForms.esc(n.title || T.title || id) + "</b><span>" + STForms.esc(String(desc).slice(0, 90)) + "</span>" +
+        (n.valid && n.valid.status !== "ok" ? '<span class="ins-status" data-st="' + n.valid.status + '" style="margin-top:4px">' + (n.valid.status === "error" ? "نیاز به اصلاح" : "هشدار") + "</span>" : "") +
+        (branches.length ? '<span class="s-branch">' + branches.map(p =>
+          '<span class="chip" data-goto="' + STForms.esc(STModel._portTarget(p) || "") + '"><span class="k" style="background:' + (p.mode === "user" ? "var(--accent)" : "var(--warn)") + '"></span>' + STForms.esc(p.label || STReg.condText(p.when) || "شاخه") + "</span>").join("") + "</span>" : "") +
+        "</span>";
+      step.onclick = e => {
+        if(e.target.closest(".chip")){ const g = e.target.closest(".chip").dataset.goto; if(g) this.select([g]); return; }
+        this.select([id]); this.openInspector();
+      };
+      wrap.appendChild(step);
+      /* + بین مراحل */
+      const add = document.createElement("button");
+      add.className = "step-add";
+      add.textContent = "+ افزودن مرحله بعد از «" + (n.title || id) + "»";
+      add.onclick = () => { this._simpleAfter = id; this.openDrawer("pal"); this.palette.querySelector("input").focus(); };
+      wrap.appendChild(add);
+    });
+    if(!chain.length){
+      const add = document.createElement("button");
+      add.className = "step-add";
+      add.textContent = "+ افزودن اولین مرحله";
+      add.onclick = () => { this._simpleAfter = null; this.openDrawer("pal"); };
+      wrap.appendChild(add);
+    }
+    /* پیش‌نمایش */
+    const selNode = this.sel.length ? STModel.node(this.sel[0]) : STModel.node(chain[0]);
+    if(selNode){
+      const pv = document.createElement("div");
+      pv.className = "simple-preview";
+      const T = STReg.type(selNode.type) || {};
+      pv.innerHTML = '<div class="pv-hd">' + STForms.ic("eye", 13) + " پیش‌نمایش نتیجه — " + STForms.esc(selNode.title || T.title) + '<button class="x iconbtn" aria-label="بستن">' + STForms.ic("x", 13) + "</button></div>";
+      const b = document.createElement("div");
+      b.className = "pv-b";
+      const photo = selNode.settings && selNode.settings.photo;
+      if(photo) b.innerHTML += '<div class="pv-media">تصویر</div>';
+      b.innerHTML += '<div class="pv-msg">' + (STForms.previewOf(selNode) || "…") + "</div>";
+      const btns = (selNode.outputs || []).filter(p => p.mode === "user");
+      if(btns.length){
+        const bb = document.createElement("div");
+        bb.className = "pv-btns";
+        btns.forEach(p => bb.appendChild(Object.assign(document.createElement("span"), {className: "pv-btn", textContent: p.label || "دکمه"})));
+        b.appendChild(bb);
+      }
+      pv.appendChild(b);
+      pv.querySelector(".x").onclick = () => pv.remove();
+      wrap.appendChild(pv);
+    }
+  },
+
+  /* ═══════════ اینسپکتور ═══════════ */
+  renderInspector(){
+    const ins = this.inspector;
+    ins.innerHTML = "";
+    if(!this.sel.length || !STModel.node(this.sel[0])){
+      const e = document.createElement("div");
+      e.className = "ins-empty";
+      e.innerHTML = STForms.ic("gear", 34) + "<p>یک نود را انتخاب کن تا تنظیماتش همین‌جا باز شود.</p>";
+      ins.appendChild(e);
+      return;
+    }
+    const id = this.sel[0];
+    const n = STModel.node(id);
+    const T = STReg.type(n.type) || {};
+    const head = document.createElement("div");
+    head.className = "ins-head";
+    head.innerHTML =
+      '<div class="row"><span class="t-ic" style="background:' + (T.color || "#4da3ff") + '">' + STForms.ic(T.icon || "box", 15) + "</span>" +
+      '<input class="t-in" value="' + STForms.esc(n.title || "") + '" aria-label="عنوان نود"></div>' +
+      '<div class="meta"><span class="ins-type">' + STForms.esc(n.type) + '</span><span class="ins-id">' + STForms.esc(n.id) + "</span>" +
+      '<span class="ins-status" data-st="' + ((n.valid && n.valid.status) || "ok") + '">' + ({ok: "سالم", warn: "هشدار", error: "خطا"})[(n.valid && n.valid.status) || "ok"] + "</span></div>";
+    const ti = head.querySelector(".t-in");
+    ti.onchange = () => STModel.updateNode(id, {title: ti.value.trim() || T.title || id});
+    ins.appendChild(head);
+
+    const body = document.createElement("div");
+    body.className = "ins-body";
+    ins.appendChild(body);
+    STForms.render(n, body, {app: this, nodeId: id, toast: (m, k) => this.toast(m, k), pickOp: cb => this.pickOp(cb)});
+    STForms.refreshErrors(n, body);
+
+    const foot = document.createElement("div");
+    foot.className = "ins-foot";
+    const bDup = document.createElement("button");
+    bDup.className = "btn btn-sm";
+    bDup.innerHTML = STForms.ic("copy", 13) + " کپی نود";
+    bDup.onclick = () => {
+      const copy = STClone(n);
+      STModel.pasteNodes({nodes: {[id]: copy}, pos: {[id]: STCanvas.posOf(id)}});
+    };
+    const bDel = document.createElement("button");
+    bDel.className = "btn btn-sm btn-danger";
+    bDel.innerHTML = STForms.ic("trash", 13) + " حذف";
+    bDel.onclick = () => this.deleteNodes([id]);
+    foot.appendChild(bDup); foot.appendChild(bDel);
+    ins.appendChild(foot);
+  },
+
+  /* ═══════════ کنسول پایین ═══════════ */
+  renderConsole(){
+    const cs = this.consoleEl;
+    cs.innerHTML =
+      '<div class="cs-hd" role="button" tabindex="0" aria-label="باز/بسته کردن بخش پایین">' +
+        "<h3>پایین‌سند</h3>" +
+        '<div class="cs-tabs">' +
+          '<button data-tab="issues" aria-pressed="true">خطاها</button>' +
+          '<button data-tab="test" aria-pressed="false">اجرای آزمایشی</button>' +
+          '<button data-tab="hist" aria-pressed="false">تاریخچه</button>' +
+        "</div>" +
+        '<span class="cs-count" data-s="ok">۰</span>' +
+        '<span style="margin-inline-start:auto" class="cs-chev">' + STForms.ic("chev", 14) + "</span>" +
+      '</div><div class="cs-body" hidden></div>';
+    this.csBody = cs.querySelector(".cs-body");
+    this.csCount = cs.querySelector(".cs-count");
+    this.csTab = "issues";
+    this.csOpen = false;
+    cs.querySelector(".cs-hd").onclick = () => this.toggleConsole();
+    cs.querySelectorAll(".cs-tabs button").forEach(b => b.onclick = e => { e.stopPropagation(); this.openConsole(b.dataset.tab); });
+    this.renderConsoleTab();
+  },
+  toggleConsole(){
+    this.csOpen = !this.csOpen;
+    this.consoleEl.querySelector(".cs-chev").style.transform = this.csOpen ? "rotate(180deg)" : "";
+    this.csBody.hidden = !this.csOpen;
+  },
+  openConsole(tab){
+    this.csOpen = true;
+    this.csTab = tab || this.csTab;
+    this.consoleEl.querySelector(".cs-chev").style.transform = "rotate(180deg)";
+    this.csBody.hidden = false;
+    this.consoleEl.querySelectorAll(".cs-tabs button").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.tab === this.csTab)));
+    this.renderConsoleTab();
+  },
+  renderConsoleTab(){
+    if(!this.csBody) return;
+    const issues = STModel.issues();
+    const errs = issues.filter(i => i.sev === "error").length, warns = issues.filter(i => i.sev === "warn").length;
+    this.csCount.dataset.s = errs ? "error" : warns ? "warn" : "ok";
+    this.csCount.textContent = String(errs + warns);
+    const b = this.csBody;
+    b.innerHTML = "";
+    if(this.csTab === "issues"){
+      if(!issues.length){ b.innerHTML = '<div class="cs-empty">هیچ خطا یا هشداری نیست. ✓</div>'; return; }
+      issues.sort((a, x) => (a.sev === "error" ? -1 : 1) - (x.sev === "error" ? -1 : 1));
+      issues.slice(0, 60).forEach(i => {
+        const it = document.createElement("div");
+        it.className = "iss";
+        it.dataset.s = i.sev;
+        it.innerHTML = '<span class="i-i">' + STForms.ic(i.sev === "error" ? "alert" : "info", 11) + "</span>" +
+          '<span class="i-b"><b>' + STForms.esc(i.msg) + (i.node ? '<span class="goto">نمایش نود ←</span>' : "") + '</b><span>' + STForms.esc(i.code) + (i.node ? " · " + STForms.esc(i.node) : "") + "</span></span>";
+        const g = it.querySelector(".goto");
+        if(g) g.onclick = () => { this.select([i.node]); if(this.mode === "simple") this.openInspector(); else STCanvas.fit(); };
+        b.appendChild(it);
+      });
+    } else if(this.csTab === "test"){
+      this.renderTestPanel(b);
+    } else {
+      /* تاریخچه */
+      if(!this._history || !this._history.length){ b.innerHTML = '<div class="cs-empty">هنوز اجرایی ثبت نشده. از تب «اجرای آزمایشی» شروع کن.</div>'; return; }
+      this._history.slice().reverse().forEach(h => {
+        const it = document.createElement("div");
+        it.className = "hist-it";
+        const st = {done: "✓ پایان", error: "✕ خطا", waiting: "⏳ در انتظار", cancelled: "لغو شد"}[h.status] || h.status;
+        it.innerHTML = '<span class="t">' + new Date(h.at).toLocaleTimeString("fa-IR") + "</span><span>" + STForms.esc(h.event) + "</span><span>→ " + st + " (" + h.hops + " پرش، " + h.ops + " عملیات)</span>";
+        b.appendChild(it);
+      });
+    }
+  },
+  ensureTestUI(){ this.openConsole("test"); },
+
+  renderTestPanel(b){
+    b.innerHTML = "";
+    const bar = document.createElement("div");
+    bar.className = "test-bar";
+    bar.innerHTML =
+      '<div class="fld"><label>رویداد</label><select class="t-ev">' +
+        '<option value="tg.start">شروع (/start)</option>' +
+        '<option value="tg.message.text">پیام متنی</option>' +
+        '<option value="tg.command">دستور</option>' +
+        '<option value="sys.timeout">انقضای انتظار</option>' +
+      "</select></div>" +
+      '<div class="fld"><label>متن / پارامتر</label><input class="t-txt" type="text" placeholder="مثلاً: سلام یا /help"></div>' +
+      '<div class="fld"><label>نام کاربر آزمایشی</label><input class="t-user" type="text" value="کاربر نمونه"></div>' +
+      '<div class="fld" style="flex:0"><label>&nbsp;</label><label class="switch t-owner"><input type="checkbox"><span class="tr"></span>مالک</label></div>' +
+      '<button class="btn btn-primary t-run">' + STForms.ic("play", 13) + ' اجرا</button>' +
+      '<button class="btn t-step">' + STForms.ic("step", 13) + ' گام به گام</button>' +
+      '<button class="btn t-stop" disabled>' + STForms.ic("stop", 13) + " توقف</button>" +
+      '<span class="help-t" style="flex-basis:100%">محیط Prototype — فقط دادهٔ آزمایشی؛ هیچ سرور و دادهٔ واقعی در کار نیست. (جانشین موقت /api/v2 …/test)</span>';
+    b.appendChild(bar);
+    const out = document.createElement("div");
+    out.className = "test-out";
+    out.innerHTML = '<div class="t-log"><div class="cs-empty">خروجی اجرا همین‌جا نمایش داده می‌شود.</div></div><div class="t-vars"></div>';
+    b.appendChild(out);
+    bar.querySelector(".t-run").onclick = () => this.testRun(false);
+    bar.querySelector(".t-step").onclick = () => this.testRun(true);
+    bar.querySelector(".t-stop").onclick = () => this.testStop();
+    this.testEls = {bar, out: out.querySelector(".t-log"), vars: out.querySelector(".t-vars")};
+    this.updateTestPanel();
+  },
+  testEvent(){
+    const el = this.consoleEl;
+    const type = el.querySelector(".t-ev").value;
+    const txt = el.querySelector(".t-txt").value;
+    const user = el.querySelector(".t-user").value || "کاربر نمونه";
+    const owner = el.querySelector(".t-owner input").checked;
+    const ev = {
+      id: "evt_" + Math.random().toString(16).slice(2, 8), type, source: "tg",
+      chat_type: "private", chat: 1,
+      user: {id: 777, first_name: user, username: "test_user", premium: false, sim_owner: owner},
+      payload: {}, ts: Date.now(),
+    };
+    if(type === "tg.start") ev.payload.param = txt;
+    else if(type === "tg.command") ev.payload.command = txt.startsWith("/") ? txt.slice(1) : txt;
+    else if(type === "tg.message.text") ev.payload.text = txt;
+    return ev;
+  },
+  testRun(stepping){
+    if(this.run && this.run.status === "waiting"){ this.testFeed(); return; }
+    STCanvas.clearRun();
+    const ev = this.testEvent();
+    this.run = STEngine.start(STModel.doc, ev);
+    this._history = this._history || [];
+    this._history.push({at: Date.now(), event: ev.type + (ev.payload.text ? " «" + ev.payload.text + "»" : ""), hops: 0, ops: 0, status: "running"});
+    if(stepping){ this.testStep(); } else { this.testLoop(); }
+  },
+  testLoop(){
+    clearTimeout(this.runTimer);
+    const tick = () => {
+      const r = STEngine.step(this.run);
+      this.updateTestPanel();
+      if(this.run.status === "running" && !r.done) this.runTimer = setTimeout(tick, 160);
+      else this.testFinish();
+    };
+    tick();
+  },
+  testStep(){
+    clearTimeout(this.runTimer);
+    STEngine.step(this.run);
+    this.updateTestPanel();
+    if(this.run.status !== "running") this.testFinish();
+  },
+  testFeed(){
+    if(!this.run || this.run.status !== "waiting") return;
+    const ev = this.testEvent();
+    const w = this.run.waiting;
+    /* هوشمندی ادامه: در انتظار فرم/پرسش/گفتگو/الگو، متن نوشته‌شده به‌عنوان پیام کاربر ارسال می‌شود */
+    if(w && ["form", "ask", "ai", "wait"].includes(w.kind) && ev.type !== "tg.message.text" && ev.type !== "sys.timeout"){
+      ev.type = "tg.message.text";
+      ev.payload = {text: (this.consoleEl.querySelector(".t-txt") || {}).value || ""};
+    }
+    STEngine.feed(this.run, ev);
+    this.updateTestPanel();
+    if(this.run.status === "running") this.testLoop();
+    else if(this.run.status !== "waiting") this.testFinish();
+  },
+  testStop(){
+    clearTimeout(this.runTimer);
+    if(this.run){ STEngine.cancel(this.run); this.testFinish(); }
+  },
+  testFinish(){
+    if(!this.run) return;
+    const h = this._history[this._history.length - 1];
+    if(h){ h.status = this.run.status; h.hops = this.run.hops; h.ops = this.run.ops; }
+    this.updateTestPanel();
+    this.renderConsoleTab2();
+  },
+  renderConsoleTab2(){ if(this.csTab === "hist") this.renderConsoleTab(); },
+  updateTestPanel(){
+    if(!this.testEls || !this.run) return;
+    const run = this.run;
+    /* برچسب دکمهٔ اجرا در حالت انتظار */
+    const runBtn = this.consoleEl.querySelector(".t-run");
+    if(runBtn) runBtn.innerHTML = STForms.ic("play", 13) + (run.status === "waiting" && run.waiting && run.waiting.kind !== "buttons" ? " ادامه (ارسال متن)" : " اجرا");
+    /* وضعیت نودها روی بوم */
+    STCanvas.clearRun();
+    run.trace.forEach(t => STCanvas.setRunState(t.node, run.status === "error" && t.node === run.current ? "error" : "done"));
+    if(run.status === "waiting" && run.waiting) STCanvas.setRunState(run.waiting.nodeId, "waiting");
+    if(run.status === "running" && run.current) STCanvas.setRunState(run.current, "run");
+    STCanvas.setCur(run.current);
+
+    /* خروجی */
+    const out = this.testEls.out;
+    out.innerHTML = "";
+    const head = document.createElement("div");
+    head.className = "tl-ev";
+    head.textContent = "status=" + run.status + " · hops=" + run.hops + "/20 · ops=" + run.ops + "/60 · tg=" + run.tg + "/30";
+    out.appendChild(head);
+    run.sent.forEach(m => {
+      const d = document.createElement("div");
+      d.className = "tl-msg";
+      d.innerHTML = '<div class="who">' + STForms.ic("message", 11) + (m.photo ? " تصویر + " : "") + "پیام ربات</div>" +
+        '<div class="txt">' + (STForms.esc(m.text) || "…") + "</div>";
+      if(m.board) d.innerHTML += '<div class="txt" style="color:var(--tx2);font-size:10.5px">📊 ' + STForms.esc(m.board.label) + "</div>";
+      if(m.list && m.list.rows.length) m.list.rows.forEach(r => {
+        const line = String(m.list.line).replace(/\{(\w+)\}/g, (_, k) => r[k] !== undefined ? r[k] : "{" + k + "}");
+        d.innerHTML += '<div class="txt" style="color:var(--tx2);font-size:10.5px">· ' + STForms.esc(line) + "</div>";
+      });
+      const visBtns = (m.buttons || []).filter(x => x.when !== false);
+      if(visBtns.length){
+        const bb = document.createElement("div");
+        bb.className = "btns";
+        visBtns.forEach(x => {
+          const s = document.createElement("button");
+          s.className = "pv-btn";
+          s.textContent = (x.kind === "pay" ? "⭑ " : "") + x.label;
+          s.onclick = () => {
+            if(run.status === "waiting"){
+              STEngine.feed(run, {id: "e", type: "tg.callback", source: "tg", chat_type: "private", chat: 1,
+                user: run.event.user, payload: {data: x.id}, ts: Date.now()});
+              this.updateTestPanel();
+              if(run.status === "running") this.testLoop(); else this.testFinish();
+            }
+          };
+          bb.appendChild(s);
+        });
+        d.appendChild(bb);
+      }
+      out.appendChild(d);
+    });
+    /* لاگ */
+    run.log.slice(-14).forEach(l => {
+      const d = document.createElement("div");
+      d.className = "hist-it";
+      const color = l.kind === "error" ? "var(--err)" : l.kind === "msg" ? "var(--accent)" : "var(--tx2)";
+      d.innerHTML = '<span class="t">' + (l.t / 1000).toFixed(1) + 's</span><span style="color:' + color + '">' + STForms.esc(l.msg) + "</span>";
+      out.appendChild(d);
+    });
+    /* متغیرها */
+    const vars = this.testEls.vars;
+    const rows = STEngine.varsView(run);
+    vars.innerHTML = "<table class='vars-t'><tr><th>دامنه</th><th>نام</th><th>مقدار</th></tr>" +
+      rows.map(r => "<tr><td>" + r.scope + "</td><td>" + STForms.esc(r.k) + '</td><td class="v">' + STForms.esc(String(r.v)) + "</td></tr>").join("") +
+      (rows.length ? "" : "<tr><td colspan='3' style='color:var(--tx3)'>متغیری تغییر نکرده</td></tr>") + "</table>";
+    /* اسکرول خودکار خروجی به آخرین رخداد */
+    const scroller = out.closest(".cs-body") || out;
+    scroller.scrollTop = scroller.scrollHeight;
+  },
+
+  /* ═══════════ انتخاب و تغییرات ═══════════ */
+  select(ids){
+    this.sel = ids;
+    STCanvas.select(ids);
+    this.renderInspector();
+    if(this.mode === "simple") this.renderSimple();
+    /* در موبایل، انتخاب یک نود تنظیماتش را به‌صورت کشویی باز می‌کند */
+    if(window.innerWidth <= 920 && ids.length === 1) this.openDrawer("ins");
+  },
+  openInspector(){ this.openDrawer("ins"); },
+  deleteNodes(ids){
+    STModel.removeNodes(ids);
+    this.sel = [];
+    STCanvas.select([]);
+    this.renderInspector();
+    this.toast(ids.length > 1 ? ids.length + " نود حذف شد" : "نود حذف شد", "ok");
+  },
+  undo(){ if(STModel.undo()){ this.toast("واگرد: " + (STModel.undoStack.length ? "آماده" : "پایان"), ""); this.afterUndoRedo(); } },
+  redo(){ if(STModel.redo()){ this.afterUndoRedo(); } },
+  afterUndoRedo(){
+    /* نودهای انتخابی حذف‌شده را پاک کن */
+    this.sel = this.sel.filter(id => STModel.nodes[id]);
+    this.renderAll();
+  },
+  onModelChange(){
+    this._dirty = true;
+    this.renderAll();
+    this.scheduleSave();
+  },
+  renderAll(){
+    if(this.mode === "simple") this.renderSimple();
+    else STCanvas.render();
+    if(this.sel.length && !STModel.node(this.sel[0])){ this.sel = []; }
+    this.renderInspector();
+    this.renderConsoleTab();
+    this.refreshTop();
+  },
+
+  /* ═══════════ ذخیره‌سازی ═══════════ */
+  scheduleSave(){
+    clearTimeout(this._saveT);
+    this._saveT = setTimeout(() => this.saveNow(), 900);
+  },
+  markDraft(){ this._dirty = true; this.refreshTop(); },
+  readDraft(){
+    try{
+      const d = JSON.parse(localStorage.getItem("azadi.studio2.draft") || "null");
+      if(d && d.doc && d.doc.workflows) return d.doc;
+    }catch(_){}
+    return null;
+  },
+  async saveNow(){
+    if(!STModel.doc) return;
+    this._dirty = false;
+    /* پیش‌نویس محلی همیشه */
+    try{ localStorage.setItem("azadi.studio2.draft", JSON.stringify({doc: STModel.doc, ts: Date.now(), botId: this.botId})); }catch(_){}
+    this._saveErr = false;
+    if(this.live && this.botId){
+      this._saved = false; this.refreshTop();
+      try{
+        const cfg = STV1.toV1(STModel.doc);
+        const r = await fetch("api/bots/" + encodeURIComponent(this.botId) + "/config", {
+          method: "PUT", headers: STReg._headers(), body: JSON.stringify({config: cfg}),
+        });
+        if(!r.ok){
+          const e = await r.json().catch(() => ({}));
+          throw new Error(e.error || ("HTTP " + r.status));
+        }
+        this._saved = true;
+      }catch(err){
+        this._saveErr = true; this._saved = false;
+        this.toast("ذخیره در سرور ناموفق: " + err.message, "err");
+      }
+    } else {
+      this._saved = true;
+    }
+    this.refreshTop();
+  },
+  async loadFromServer(botId){
+    try{
+      const r = await fetch("api/bots/" + encodeURIComponent(botId) + "/export", {headers: STReg._headers()});
+      if(!r.ok) throw new Error("HTTP " + r.status);
+      const d = await r.json();
+      if(d.config) return STV1.fromV1(d.config);
+    }catch(err){
+      this.toast("بارگذاری از سرور ناموفق: " + err.message, "err");
+    }
+    return null;
+  },
+  exportFile(){
+    let payload;
+    try{
+      const cfg = STV1.toV1(STModel.doc);
+      payload = {format: "botmaker/2", exported_at: new Date().toISOString(), config: cfg, project: STModel.doc};
+    }catch(err){
+      /* نودهای v2: خروجی کامل مدل + کانفیگ تا جای ممکن */
+      payload = {format: "botmaker/2-prototype", exported_at: new Date().toISOString(), project: STModel.doc,
+        note: "شامل نودهای نسخهٔ ۲ است که در موتور فعلی قابل انتشار نیست: " + err.message};
+    }
+    const blob = new Blob([JSON.stringify(payload, null, 2)], {type: "application/json"});
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = (STModel.doc.meta.name || "project").replace(/\s+/g, "-") + ".azadi.json";
+    a.click();
+    this.toast("فایل پروژه دانلود شد", "ok");
+  },
+  importFile(){
+    const inp = document.createElement("input");
+    inp.type = "file";
+    inp.accept = ".json,application/json";
+    inp.onchange = () => {
+      const f = inp.files[0];
+      if(!f) return;
+      const rd = new FileReader();
+      rd.onload = () => {
+        try{
+          const d = JSON.parse(rd.result);
+          let doc = null;
+          if(d.project && d.project.workflows) doc = d.project;
+          else if(d.config) doc = STV1.fromV1(d.config);
+          else if(d.workflows) doc = d;
+          else if(d.nodes) doc = STV1.fromV1(d);
+          if(!doc) throw new Error("ساختار فایل شناخته نشد");
+          STModel.load(doc);
+          this.sel = [];
+          setTimeout(() => STCanvas.fit(), 60);
+          this.toast("پروژه بارگذاری شد" + (doc.meta.source === "import" ? " (سازگار با پروژه‌های قدیمی)" : ""), "ok");
+          this.renderAll();
+        }catch(err){ this.toast("خطا در خواندن فایل: " + err.message, "err"); }
+      };
+      rd.readAsText(f);
+    };
+    inp.click();
+  },
+  publish(){
+    const issues = STModel.issues();
+    const errs = issues.filter(i => i.sev === "error");
+    if(errs.length){
+      this.openConsole("issues");
+      this.toast("تا زمان رفع " + errs.length + " خطا، انتشار ممکن نیست", "err");
+      return;
+    }
+    if(this.live && this.botId){
+      fetch("api/bots/" + encodeURIComponent(this.botId) + "/activate", {method: "POST", headers: STReg._headers()})
+        .then(r => r.json()).then(d => { this.toast(d.ok === false ? (d.error || "خطا در انتشار") : "ربات منتشر شد", d.ok === false ? "err" : "ok"); })
+        .catch(() => this.toast("خطای شبکه در انتشار", "err"));
+    } else {
+      this.toast("در محیط نمونه‌اولیه انتشار واقعی انجام نمی‌شود؛ خروجی فایل را نگه دار", "");
+    }
+  },
+
+  /* ═══════════ مودال‌ها ═══════════ */
+  modal(title, bodyEl, footEl){
+    this.closeModal();
+    const sc = document.createElement("div");
+    sc.className = "st-scrim";
+    sc.onclick = () => this.closeModal();
+    const m = document.createElement("div");
+    m.className = "st-modal";
+    m.setAttribute("role", "dialog");
+    m.setAttribute("aria-modal", "true");
+    m.setAttribute("aria-label", title);
+    m.innerHTML = '<div class="m-hd"><h3>' + STForms.esc(title) + '</h3><button class="iconbtn m-x" aria-label="بستن">' + STForms.ic("x", 15) + "</button></div>";
+    const bd = document.createElement("div");
+    bd.className = "m-bd";
+    if(typeof bodyEl === "string") bd.innerHTML = bodyEl; else bd.appendChild(bodyEl);
+    m.appendChild(bd);
+    if(footEl){ const ft = document.createElement("div"); ft.className = "m-ft"; ft.appendChild(footEl); m.appendChild(ft); }
+    m.querySelector(".m-x").onclick = () => this.closeModal();
+    document.body.appendChild(sc);
+    document.body.appendChild(m);
+    this._modal = [sc, m];
+    const fi = m.querySelector("input,select,textarea,button");
+    if(fi) fi.focus();
+    return m;
+  },
+  closeModal(){ if(this._modal){ this._modal.forEach(x => x.remove()); this._modal = null; } },
+
+  showWelcome(){
+    const body = document.createElement("div");
+    body.innerHTML = "<p style='line-height:2;color:var(--tx2);margin-bottom:12px'>به استودیوی جدید خوش آمدی. سه راه برای شروع داری:</p>";
+    const mk = (t, d, fn) => {
+      const b = document.createElement("button");
+      b.className = "btn";
+      b.style.cssText = "display:flex;flex-direction:column;gap:2px;width:100%;text-align:start;padding:12px;margin-bottom:8px;align-items:flex-start";
+      b.innerHTML = "<b style='font-size:13px'>" + t + "</b><span style='font-size:11px;color:var(--tx2);font-weight:400'>" + d + "</span>";
+      b.onclick = fn;
+      return b;
+    };
+    body.appendChild(mk("شروع خالی", "یک ربات خالی با یک پیام شروع بساز", () => {
+      const id = STModel.addNode("ui.message", {title: "پیام خوش‌آمد", settings: {text: "سلام {name}! به ربات خوش آمدی."}, pos: {x: 100, y: 80}});
+      STModel.setRuntime({start: id});
+      this.closeModal(); this.select([id]); this.renderAll();
+    }));
+    body.appendChild(mk("نمونهٔ آموزشی (قهوه‌خانه)", "یک ربات کامل فروشگاهی با فرم، پرداخت و مسیر شرطی ببین", () => {
+      STModel.load(STV1.fromV1(this.sampleConfig()));
+      setTimeout(() => STCanvas.fit(), 60);
+      this.closeModal(); this.renderAll();
+      this.toast("نمونه بارگذاری شد؛ حالت خطایابی را امتحان کن", "ok");
+    }));
+    body.appendChild(mk("بارگذاری فایل پروژه", "فایل پشتیبان یا پروژهٔ قدیمی (فرمت v1) را باز کن", () => { this.closeModal(); this.importFile(); }));
+    this.modal("شروع کار", body);
+  },
+
+  showEvents(pref){
+    const body = document.createElement("div");
+    const rt = STModel.doc.bot.runtime;
+    /* فهرست رویدادهای فعلی */
+    const list = document.createElement("div");
+    list.className = "ledit";
+    const addRow = (title, desc, onEdit, onDel) => {
+      const li = document.createElement("div");
+      li.className = "li";
+      li.innerHTML = '<div class="c"><div class="li-t"><b>' + STForms.esc(title) + "</b></div><div class='li-d'>" + STForms.esc(desc) + "</div></div>";
+      const ed = document.createElement("button");
+      ed.className = "btn btn-sm"; ed.textContent = "ویرایش";
+      ed.onclick = onEdit;
+      const rm = document.createElement("button");
+      rm.className = "rm"; rm.innerHTML = STForms.ic("trash", 13);
+      rm.onclick = onDel;
+      li.appendChild(ed); li.appendChild(rm);
+      list.appendChild(li);
+    };
+    const nodeLabel = id => (STModel.node(id) ? STModel.node(id).title + " (" + id + ")" : "—");
+    const rebuild = () => {
+      list.innerHTML = "";
+      addRow("شروع (/start)", rt.start ? nodeLabel(rt.start) : "تعیین نشده", () => editBinding("start"), () => STModel.setRuntime({start: null}));
+      Object.entries(rt.commands).forEach(([cmd, id]) =>
+        addRow("دستور /" + cmd, nodeLabel(id), () => editBinding("command", cmd), () => { const c = STClone(rt.commands); delete c[cmd]; STModel.setRuntime({commands: c}); }));
+      if(rt.fallback) addRow("پیام ناشناخته", nodeLabel(rt.fallback), () => editBinding("text"), () => STModel.setRuntime({fallback: null}));
+      STModel.doc.events.forEach(b => addRow(
+        b.kind === "word" ? "ماشهٔ واژه‌ای" : b.kind,
+        b.kind === "word" ? "«" + (b.match.words || []).join("، ") + "» در گروه" + (b.reply ? " → " + b.reply.slice(0, 40) : "") : "",
+        () => editBinding(b.kind, b),
+        () => STModel.removeBinding(b.id)));
+      if(!rt.start && !Object.keys(rt.commands).length && !rt.fallback && !STModel.doc.events.length)
+        list.innerHTML = '<div class="cs-empty">هیچ رویدادی تعریف نشده. با فرم زیر اضافه کن.</div>';
+    };
+    const editBinding = (kind, existing) => {
+      this.closeModal();
+      const b = existing && typeof existing === "object" ? existing : null;
+      const cmdName = typeof existing === "string" ? existing : "";
+      const box = document.createElement("div");
+      const sel = STForms.nodeSelect(null, () => {}, {app: this}, "— انتخاب نود —");
+      const fields = [];
+      let html = "";
+      if(kind === "start" || kind === "text"){
+        html = '<div class="fld"><label>' + (kind === "start" ? "نود پذیرش /start" : "نود پاسخ به پیام ناشناخته") + ' <span class="req">*</span></label></div>';
+      } else if(kind === "command"){
+        html = '<div class="fld"><label>نام دستور (بدون /) <span class="req">*</span></label><input class="c-name" type="text" dir="ltr" value="' + STForms.esc(cmdName) + '" placeholder="help"></div>' +
+          '<div class="fld"><label>نود مقصد <span class="req">*</span></label></div>';
+      } else if(kind === "word"){
+        html = '<div class="fld"><label>واژه‌ها (با کاما جدا کن؛ حداکثر ۱۰) <span class="req">*</span></label><input class="c-words" type="text" value="' + STForms.esc(b ? (b.match.words || []).join(", ") : "") + '" placeholder="رندوم, شانس"></div>' +
+          '<div class="fld"><label>نوع تطبیق</label><select class="c-on"><option value="contains">شامل واژه</option><option value="exact">دقیقاً برابر</option><option value="starts">شروع با</option><option value="command">دستور گروهی</option></select></div>' +
+          '<div class="fld"><label>پاسخ ربات در گروه (اختیاری)</label><textarea class="c-reply" rows="2">' + STForms.esc(b ? b.reply || "" : "{name} امتیاز گرفتی! مجموع: {points}") + "</textarea></div>" +
+          '<div class="fld"><label>فاصلهٔ مجدد بین هر استفاده (ثانیه)</label><input class="c-cd" type="number" value="' + (b ? b.cooldown || 0 : 60) + '"></div>' +
+          '<div class="fld"><label>عملیات هنگام ماشه</label><div class="c-ops"></div></div>' +
+          '<div class="help-t">ماشهٔ گروهی روی پیام‌های اعضای گروه کار می‌کند؛ ربات باید ادمین گروه باشد یا Group Privacy خاموش باشد.</div>';
+      } else if(kind === "webhook"){
+        html = '<div class="help-t" style="margin-bottom:10px">وب‌هوک بیرونی در موتور نسخهٔ ۲ (فاز ۴B) به‌صورت Binding رسمی فعال می‌شود؛ فعلاً از تنظیمات اتصال‌های ربات فعلی استفاده می‌شود.</div>';
+      }
+      box.innerHTML = html + (kind !== "word" && kind !== "webhook" ? "" : "");
+      /* جایگاه انتخاب نود */
+      const selWrap = box.querySelector(".fld label") && (kind === "start" || kind === "text" || kind === "command") ? box.querySelectorAll(".fld")[kind === "command" ? 1 : 0] : null;
+      if(selWrap){
+        const s2 = STForms.nodeSelect(kind === "start" ? rt.start : kind === "text" ? rt.fallback : null, () => {}, {app: this}, "— انتخاب نود —");
+        selWrap.appendChild(s2);
+        fields.sel = s2;
+      }
+      if(kind === "word"){
+        if(b){ box.querySelector(".c-on").value = b.match.on; }
+        const opsBox = box.querySelector(".c-ops");
+        opsBox.appendChild(STForms.opsEditor(b ? b.do : [], ops => { box._ops = ops; }, {app: this, toast: m => this.toast(m), pickOp: cb => this.pickOp(cb)}));
+      }
+      const foot = document.createElement("div");
+      foot.style.display = "flex"; foot.style.gap = "8px";
+      const save = document.createElement("button");
+      save.className = "btn btn-primary"; save.textContent = "ذخیره رویداد";
+      save.onclick = () => {
+        if(kind === "start" || kind === "text"){
+          const v = fields.sel.value;
+          if(!v){ this.toast("یک نود انتخاب کن", "err"); return; }
+          STModel.setRuntime(kind === "start" ? {start: v} : {fallback: v});
+        } else if(kind === "command"){
+          const name = box.querySelector(".c-name").value.trim().toLowerCase().replace(/[^a-z0-9_]/g, "");
+          if(!name || !fields.sel.value){ this.toast("نام دستور و نود مقصد را کامل کن", "err"); return; }
+          const c = STClone(STModel.doc.bot.runtime.commands); c[name] = fields.sel.value;
+          STModel.setRuntime({commands: c});
+        } else if(kind === "word"){
+          const words = box.querySelector(".c-words").value.split(/[,،]+/).map(x => x.trim()).filter(Boolean).slice(0, 10);
+          if(!words.length){ this.toast("حداقل یک واژه لازم است", "err"); return; }
+          const payload = {
+            id: b ? b.id : "bd_" + Date.now().toString(36), kind: "word", event: "tg.message.text",
+            match: {on: box.querySelector(".c-on").value, words},
+            workflow: "wf_main", priority: 50, cooldown: Number(box.querySelector(".c-cd").value) || 0, enabled: true,
+            reply: box.querySelector(".c-reply").value, do: box._ops || [], filter: null, extras: {},
+          };
+          if(b) STModel.updateBinding(b.id, payload); else STModel.addBinding(payload);
+        }
+        this.closeModal();
+        this.showEvents();
+      };
+      foot.appendChild(save);
+      this.modal(({start: "رویداد شروع", command: "دستور سفارشی", text: "پیام ناشناخته", word: "ماشهٔ واژه‌ای گروه", webhook: "وب‌هوک بیرونی"})[kind] || "رویداد", box, foot);
+    };
+    rebuild();
+    body.appendChild(list);
+    /* افزودن */
+    const addRow2 = document.createElement("div");
+    addRow2.style.cssText = "display:flex;gap:8px;flex-wrap:wrap;margin-top:12px";
+    [["start", "شروع"], ["command", "دستور"], ["text", "پیام ناشناخته"], ["word", "ماشهٔ گروه"], ["webhook", "وب‌هوک"]].forEach(([k, t]) => {
+      const b = document.createElement("button");
+      b.className = "btn btn-sm"; b.textContent = "+ " + t;
+      b.onclick = () => editBinding(k);
+      addRow2.appendChild(b);
+    });
+    body.appendChild(addRow2);
+    this.modal("رویدادها و ماشه‌ها", body);
+    if(pref) setTimeout(() => editBinding(pref), 30);
+  },
+
+  showData(){
+    const d = STModel.doc.data;
+    const body = document.createElement("div");
+    const mk = (title, rowsHtml) => "<h4 style='font-size:12px;margin:12px 0 6px;color:var(--tx2)'>" + title + "</h4>" + rowsHtml;
+    body.innerHTML =
+      mk("متغیرهای کاربر (حداکثر ۴۰)", "") + '<div class="d-vars"></div><button class="btn btn-sm d-addv" style="margin-top:6px">+ متغیر</button>' +
+      mk("متغیرهای مشترک همهٔ کاربران (حداکثر ۲۰)", "") + '<div class="d-globs"></div><button class="btn btn-sm d-addg" style="margin-top:6px">+ متغیر مشترک</button>' +
+      mk("جداول داده (حداکثر ۶)", "") + '<div class="d-tabs"></div><button class="btn btn-sm d-addt" style="margin-top:6px">+ جدول</button>';
+    const redraw = () => {
+      const rv = body.querySelector(".d-vars");
+      rv.innerHTML = Object.keys(d.vars).length ? "" : '<div class="help-t">متغیری اعلام نشده (هنگام ذخیره، متغیرهای استفاده‌شده خودکار اعلام می‌شوند).</div>';
+      Object.entries(d.vars).forEach(([k, v]) => {
+        const f = document.createElement("div");
+        f.className = "fld";
+        f.innerHTML = '<label>' + STForms.esc(k) + '</label>';
+        const i = document.createElement("input"); i.type = "text"; i.value = v;
+        i.onchange = () => { const nv = STClone(d.vars); nv[k] = i.value; STModel.updateData({vars: nv}); };
+        f.appendChild(i);
+        const rm = document.createElement("button");
+        rm.className = "btn btn-sm btn-danger"; rm.textContent = "حذف"; rm.style.marginTop = "4px";
+        rm.onclick = () => { const nv = STClone(d.vars); delete nv[k]; STModel.updateData({vars: nv}); setTimeout(() => this.showData(), 50); };
+        f.appendChild(rm);
+        rv.appendChild(f);
+      });
+      const rg = body.querySelector(".d-globs");
+      rg.innerHTML = Object.keys(d.globals).length ? "" : '<div class="help-t">برای شمارنده‌های مشترک (رأی‌گیری، موجودی).</div>';
+      Object.entries(d.globals).forEach(([k, v]) => {
+        const f = document.createElement("div");
+        f.className = "fld";
+        f.innerHTML = "<label>" + STForms.esc(k) + "</label>";
+        const i = document.createElement("input"); i.type = "text"; i.value = v;
+        i.onchange = () => { const nv = STClone(d.globals); nv[k] = i.value; STModel.updateData({globals: nv}); };
+        f.appendChild(i);
+        rg.appendChild(f);
+      });
+      const rt = body.querySelector(".d-tabs");
+      rt.innerHTML = d.tables.length ? "" : '<div class="help-t">جدولی نیست. جدول برای فرم‌ها، لیست‌ها و جستجو استفاده می‌شود.</div>';
+      d.tables.forEach((t, ti) => {
+        const li = document.createElement("div");
+        li.className = "li";
+        li.style.cssText = "display:flex;gap:8px;align-items:center;padding:8px 10px;border:1px solid var(--line);border-radius:8px;margin-bottom:6px;background:var(--bg2)";
+        li.innerHTML = "<b>" + STForms.esc(t.title || t.name) + "</b><span style='font-size:10.5px;color:var(--tx3)'>" + STForms.esc(t.name) + " · " + (t.scope === "shared" ? "مشترک" : "کاربر") + " · " + (t.fields || []).length + " فیلد</span>";
+        const rm = document.createElement("button");
+        rm.className = "rm"; rm.innerHTML = STForms.ic("trash", 13);
+        rm.onclick = () => { const nt = STClone(d.tables); nt.splice(ti, 1); STModel.updateData({tables: nt}); setTimeout(() => this.showData(), 50); };
+        li.appendChild(rm);
+        rt.appendChild(li);
+      });
+    };
+    redraw();
+    body.querySelector(".d-addv").onclick = () => {
+      const k = prompt("نام متغیر (انگلیسی کوچک و _):", "");
+      if(!k) return;
+      if(!ST_VAR_RE.test(k) || STReg.builtins.includes(k)){ this.toast("نام متغیر معتبر نیست", "err"); return; }
+      const nv = STClone(d.vars); nv[k] = ""; STModel.updateData({vars: nv}); setTimeout(() => this.showData(), 50);
+    };
+    body.querySelector(".d-addg").onclick = () => {
+      const k = prompt("نام متغیر مشترک:", "");
+      if(!k) return;
+      if(!ST_VAR_RE.test(k)){ this.toast("نام متغیر معتبر نیست", "err"); return; }
+      const nv = STClone(d.globals); nv[k] = "0"; STModel.updateData({globals: nv}); setTimeout(() => this.showData(), 50);
+    };
+    body.querySelector(".d-addt").onclick = () => {
+      if(d.tables.length >= STReg.limits.tables){ this.toast("سقف جدول‌های پلن فعلی پر است", "err"); return; }
+      const name = prompt("نام انگلیسی جدول (مثل orders):", "");
+      if(!name || !ST_ID_RE.test(name)){ this.toast("نام جدول معتبر نیست", "err"); return; }
+      const title = prompt("عنوان فارسی جدول:", name) || name;
+      const nt = STClone(d.tables);
+      nt.push({name, title, scope: "user", fields: [{name: "item", type: "text", required: true, max: 200}]});
+      STModel.updateData({tables: nt}); setTimeout(() => this.showData(), 50);
+    };
+    this.modal("متغیرها و جداول داده", body);
+  },
+
+  showStaff(){
+    const s = STModel.doc.settings;
+    const body = document.createElement("div");
+    body.innerHTML = '<div class="fld"><label>شناسه‌های عددی کارکنان (با کاما؛ حداکثر ۵)</label><input class="s-staff" type="text" dir="ltr" value="' + STForms.esc((((s.desk || {}).staff) || []).join(", ")) + '" placeholder="123456789, 987654321"></div>' +
+      '<div class="fld"><label>پیام بستن تیکت</label><textarea class="s-closed" rows="2">' + STForms.esc((s.desk || {}).closed || "تیکت شما بسته شد. ممنون!") + "</textarea></div>" +
+      '<div class="help-t">پاسخ کاربران از نودهای «میز پشتیبانی» به کارکنان می‌رسد و پاسخ آن‌ها به کاربر برمی‌گردد.</div>';
+    const foot = document.createElement("button");
+    foot.className = "btn btn-primary"; foot.textContent = "ذخیره";
+    foot.onclick = () => {
+      const staff = body.querySelector(".s-staff").value.split(/[,،]+/).map(x => x.trim()).filter(Boolean).slice(0, 5);
+      STModel.doc.settings.desk = {staff, closed: body.querySelector(".s-closed").value};
+      this.markDraft(); this.closeModal(); this.toast("کارکنان ذخیره شد", "ok");
+    };
+    this.modal("میز پشتیبانی — کارکنان", body, foot);
+  },
+
+  pickOp(cb){
+    const body = document.createElement("div");
+    body.style.cssText = "display:grid;grid-template-columns:1fr 1fr;gap:8px";
+    Object.entries(ST_OPS).forEach(([k, o]) => {
+      const b = document.createElement("button");
+      b.className = "btn";
+      b.style.cssText = "flex-direction:column;gap:1px;align-items:flex-start;padding:9px";
+      b.innerHTML = "<b style='font-size:12px'>" + STForms.esc(o.fa) + "</b><span style='font-size:10px;color:var(--tx2);font-weight:400'>" + (o.v2 || k) + (o.compat === "pdm2" ? " · نسخه ۲" : "") + "</span>";
+      b.onclick = () => { this.closeModal(); cb(k); };
+      body.appendChild(b);
+    });
+    this.modal("انتخاب عملیات", body);
+  },
+
+  /* ═══════════ موبایل و عمومی ═══════════ */
+  toggleDrawer(which){ this.root.dataset.panel === which ? this.closeDrawers() : this.openDrawer(which); },
+  openDrawer(which){
+    this.closeDrawers();
+    this._openedAt = Date.now();
+    this.root.dataset.panel = which;
+    this.scrim.hidden = false;
+    const el = which === "pal" ? this.palette : this.inspector;
+    el.dataset.open = "true";
+  },
+  closeDrawers(){
+    if(!this.root.dataset.panel) return;
+    this.root.dataset.panel = "";
+    this.scrim.hidden = true;
+    this.palette.dataset.open = "false";
+    this.inspector.dataset.open = "false";
+  },
+  toast(msg, kind){
+    const t = document.createElement("div");
+    t.className = "t";
+    t.dataset.k = kind || "";
+    t.textContent = msg;
+    this.toastEl.appendChild(t);
+    setTimeout(() => { t.style.opacity = "0"; t.style.transition = "opacity .3s"; setTimeout(() => t.remove(), 320); }, 2600);
+    while(this.toastEl.children.length > 3) this.toastEl.firstChild.remove();
+  },
+  bindGlobalKeys(){
+    window.addEventListener("keydown", e => {
+      const mod = e.ctrlKey || e.metaKey;
+      if(mod && e.key.toLowerCase() === "s"){ e.preventDefault(); this.saveNow(); this.toast(this.live ? "در سرور ذخیره شد" : "به‌صورت محلی ذخیره شد", "ok"); }
+      if(mod && e.key.toLowerCase() === "f" && this.mode !== "simple"){ e.preventDefault(); (this.palette.querySelector("input") || {}).focus?.(); this.openDrawer("pal"); }
+      if(e.key === "Escape"){ this.closeModal(); this.closeDrawers(); }
+    });
+    window.addEventListener("beforeunload", e => {
+      if(this._dirty){ e.preventDefault(); e.returnValue = ""; }
+    });
+  },
+
+  /* ═══════════ نمونهٔ آموزشی — پروژهٔ v1 واقعی (تست سازگاری قدیمی) ═══════════ */
+  sampleConfig(){
+    return {
+      name: "قهوه‌خانه آزادی",
+      start: "welcome",
+      fallback: "help",
+      commands: {menu: "welcome", help: "help"},
+      vars: {city: "", points: "0", coffee: "", size: "", name2: ""},
+      globals: {votes: "0"},
+      nodes: {
+        welcome: {
+          title: "منوی خوش‌آمد",
+          text: "سلام {name}! ☕ به قهوه‌خانه آزادی خوش آمدی.\nبرای شروع یکی از گزینه‌ها را انتخاب کن:",
+          buttons: [[{text: "سفارش قهوه", goto: "order"}, {text: "منو و قیمت‌ها", goto: "menu"}], [{text: "پشتیبانی", goto: "support"}]],
+        },
+        menu: {
+          title: "منو و قیمت‌ها",
+          text: "📋 منوی امروز:\n· اسپرسو ۲۵ هزار تومان\n· لاته ۳۵ هزار تومان\n· کاپوچینو ۳۰ هزار تومان\n\nامتیاز شما: {points}",
+          buttons: [[{text: "سفارش می‌دهم", goto: "order"}], [{text: "بازگشت", goto: "welcome"}]],
+        },
+        order: {
+          title: "فرم سفارش",
+          text: "لطفاً سفارشت را کامل کن:",
+          fields: ["اسمت چیه؟", "چه قهوه‌ای می‌خوری؟ (اسپرسو/لاته/کاپوچینو)", "شهرت برای ارسال؟"],
+          save: ["name2", "coffee", "city"],
+          types: ["text", "text", "text"],
+          done: "عالی {name2}! سفارش «{coffee}» ثبت شد و به شهر {city} ارسال می‌شود. 🚚",
+          next: "pay",
+        },
+        pay: {
+          title: "پرداخت و ثبت",
+          text: "سفارش آماده است. با پرداخت ستاره‌ای تلگرام نهایی کن یا امتیاز بگیر:",
+          buttons: [[{text: "⭑ پرداخت ۵۰ ستاره", pay: {stars: 50, title: "سفارش قهوه", desc: "پرداخت سفارش {coffee}", goto: "done_pay"}}, {text: "فعلاً نه", goto: "welcome"}]],
+          do: [{op: "add", var: "points", value: "1-5"}],
+        },
+        done_pay: {
+          title: "پرداخت موفق",
+          text: "پرداختت انجام شد {name2}! ☕ سفارشت در راه است.\nامتیاز فعلی: {points}",
+          buttons: [[{text: "بازگشت به منو", goto: "welcome"}]],
+        },
+        support: {
+          title: "پشتیبانی",
+          text: "سؤال یا مشکلی داری؟ همین‌جا بنویس تا تیم پشتیبانی جواب بده:",
+          ask: true, ticket: true, tag: "فروش",
+          done: "تیکتت ثبت شد! به‌زودی پاسخ می‌گیری. 🎫",
+          next: "welcome",
+        },
+        help: {
+          title: "راهنما",
+          text: "این ربات نمونهٔ آموزشی استودیوی آزادی است.\n/start شروع · /menu منو · /help راهنما",
+          buttons: [[{text: "شروع", goto: "welcome"}]],
+        },
+      },
+      group: {triggers: [
+        {on: "contains", words: ["رندوم"], do: [{op: "add", var: "points", value: "1-10"}], reply: "{name} امتیاز شانسی گرفتی! مجموع: {points}", cooldown: 60},
+      ]},
+    };
+  },
+};
+
+/* سند مدل برای موتور آزمایشی (همان STModel.doc؛ تابع جدا برای شفافیت قرارداد) */
+function STV1safeDoc(){ return STModel.doc; }
