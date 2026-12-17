@@ -2123,5 +2123,12 @@ SHEETS.ubpick = {html: ubpickSheet, read: () => { if($("#ubp-ref")) D.ref = $("#
 SHEETS.ubchat = {html: ubchatSheet, read: ubchatRead, save: ubchatSave, del: ubchatDel};
 SHEETS.ubpost = {html: ubpostSheet, read: ubpostRead, save: () => ubpostSave(), del: ubpostDel};
 
-/* ثبت صفحه‌ی استودیو در جدول صفحه‌ها (VIEWS در app.js تعریف می‌شود) */
-VIEWS.studio = renderStudio;
+/* ── استودیوی واحد ──
+   استودیوی قدیمی (این فایل) با استودیوی نسل جدید (studio.html + static/studio2)
+   ادغام شد. VIEWS.studio دیگر بوم قدیمی را نمی‌سازد؛ فقط به استودیوی واحد
+   می‌رود. توابع و شیت‌های این فایل به‌عنوان لایهٔ سازگاری (شیت‌های رسانه/خرید و
+   …) باقی می‌مانند اما محیط موازی رندر نمی‌شود. */
+VIEWS.studio = function(){
+  if(typeof studioURL === "function") return stStudioGo();
+  location.href = "/studio.html";
+};

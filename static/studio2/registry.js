@@ -69,11 +69,16 @@ const STIC = {
   link:    '<path d="M10 14a3.5 3.5 0 0 0 5 0l3-3a3.5 3.5 0 0 0-5-5l-1.5 1.5M14 10a3.5 3.5 0 0 0-5 0l-3 3a3.5 3.5 0 0 0 5 5L12.5 16.5"/>',
   file:    '<path d="M6 3.5h8L19 8.5v12a.5.5 0 0 1-.5.5h-12a.5.5 0 0 1-.5-.5v-17a.5.5 0 0 1 .5-.5z"/><path d="M13.5 3.5v5.5H19"/>',
   grip:    '<path d="M9 6h.01M15 6h.01M9 12h.01M15 12h.01M9 18h.01M15 18h.01"/>',
+  bot:     '<rect x="4.5" y="8" width="15" height="10.5" rx="3"/><path d="M12 8V4.8"/><circle cx="12" cy="3.8" r="1.1"/><circle cx="9" cy="13" r="1.3" fill="currentColor" stroke="none"/><circle cx="15" cy="13" r="1.3" fill="currentColor" stroke="none"/>',
+  back:    '<path d="M15.5 5 8.5 12l7 7"/>',
+  menu:    '<path d="M4 6.5h16M4 12h16M4 17.5h10"/>',
+  layers:  '<path d="m12 3.5 8.5 4.5L12 12.5 3.5 8z"/><path d="m3.5 12.5 8.5 4.5 8.5-4.5M3.5 16.5 12 21l8.5-4.5"/>',
+  send:    '<path d="M4 11.5 20 4l-7.5 16-2-6.5z"/>',
 };
 
-/* ─────────── تصویر داخلی رجیستری — همان caps.py واقعی (BUILD 3.6.1) ─────────── */
+/* ─────────── تصویر داخلی رجیستری — همان caps.py واقعی (BUILD 4.2.0) ─────────── */
 const SNAPSHOT = {
-  build: "3.6.1",
+  build: "4.2.0",
   events: [
     {k:"start", fa:"شروع ربات (/start)", hint:"اولین برخورد کاربر با ربات", scopes:["pv"]},
     {k:"command", fa:"دستور سفارشی", hint:"مثل /help — دستورها را در تنظیمات ربات می‌سازی", scopes:["pv"]},
@@ -175,8 +180,8 @@ const ST_NODE_TYPES = {
       {k:"text", label:"متن پیام", type:"textarea", req:true, max:3500,
        help:"می‌توانی از متغیرها با شکل {نام} استفاده کنی؛ مثل «سلام {name}»"},
       {k:"photo", label:"نشانی تصویر (اختیاری)", type:"url", help:"لینک مستقیم تصویر با https"},
-      {k:"media", label:"شناسهٔ رسانه از کتابخانه (اختیاری)", type:"text", max:64,
-       help:"رسانه را از بخش «رسانه‌ها» بارگذاری کن و شناسه‌اش را اینجا بگذار"},
+      {k:"media", label:"رسانه از کتابخانه (اختیاری)", type:"media", max:64,
+       help:"رسانه را از کتابخانهٔ خودت انتخاب کن؛ متن پیام به‌عنوان توضیحِ زیر آن فرستاده می‌شود"},
       {k:"board", label:"پیوست جدول برترین‌ها (اختیاری)", type:"board"},
       {k:"list",  label:"پیوست فهرست داده (اختیاری)", type:"listattach"},
     ],
@@ -267,6 +272,8 @@ const ST_NODE_TYPES = {
        help:"نقش و قواعد پاسخ؛ مثل «تو کارشناس قهوه هستی و کوتاه جواب می‌دهی»"},
       {k:"ai_daily", label:"سقف گفتگوی روزانه (اختیاری)", type:"number", def:15, min:1, max:200},
       {k:"ai_memory", label:"حافظهٔ گفتگو (تعداد نوبت)", type:"number", def:3, min:0, max:12},
+      {k:"ai_tools", label:"ابزار جستجو در جداول (اختیاری)", type:"tables", max:3,
+       help:"عامل می‌تواند در این جدول‌های ربات جستجو کند و پاسخ را بر پایهٔ دانش بدهد"},
     ],
     v1:{keys:["title","text","ai"]},
   },
@@ -328,6 +335,7 @@ const ST_PALETTE = [
   {id:"messages", title:"پیام‌ها", icon:"message", items:[
     {kind:"node", type:"ui.message", title:"پیام", desc:"متن، تصویر و دکمه"},
     {kind:"node", type:"ui.message", preset:"photo", title:"پیام با تصویر", desc:"تصویر با متن و دکمه"},
+    {kind:"node", type:"ui.message", preset:"menu", title:"پیام منو", desc:"پیام با دکمه‌های منوی چندمسیری"},
     {kind:"node", type:"ui.message", preset:"board", title:"پیام با جدول برترین‌ها", desc:"نمایش رتبه بر اساس یک متغیر"},
     {kind:"node", type:"ui.message", preset:"list",  title:"پیام با فهرست داده", desc:"ردیف‌های یک لیست/جدول"},
     {kind:"node", type:"flow.form", title:"فرم چندسؤالی", desc:"چند سؤال پشت‌سرهم"},
@@ -348,6 +356,7 @@ const ST_PALETTE = [
     {kind:"node", type:"data.op", preset:"db_add", title:"افزودن به لیست", desc:"یک ردیف به جدول داده"},
     {kind:"node", type:"data.op", preset:"db_get", title:"خواندن از لیست", desc:"آخرین ردیف منطبق"},
     {kind:"action", act:"data", title:"متغیرها و جداول", desc:"مدیریت متغیرها، جداول و روابط"},
+    {kind:"action", act:"tables", title:"رکوردهای جداول", desc:"مشاهده و ویرایش دادهٔ ثبت‌شده (مثل اکسل)"},
   ]},
   {id:"actions", title:"عملیات", icon:"gear", items:[
     {kind:"node", type:"data.op", preset:"random", title:"عدد تصادفی", desc:"مثل تاس ۱ تا ۶"},
@@ -361,17 +370,26 @@ const ST_PALETTE = [
     {kind:"node", type:"integ.call", title:"درخواست وب", desc:"گرفتن عدد/متن از یک سایت"},
     {kind:"node", type:"data.op", preset:"fetch", title:"دریافت از سایت", desc:"نسخهٔ سادهٔ درخواست وب"},
     {kind:"action", act:"integrations", title:"اعتبارنامه‌ها", desc:"گاوصندوق کلیدهای سرویس‌ها (فاز ۶)"},
+    {kind:"action", act:"media", title:"کتابخانهٔ رسانه", desc:"تصاویر و فایل‌های قابل استفاده در پیام‌ها"},
   ]},
   {id:"payments", title:"پرداخت‌ها", icon:"pay", items:[
     {kind:"port", port:"pay", title:"دکمهٔ پرداخت", desc:"پرداخت با ستارهٔ تلگرام روی نود انتخابی"},
     {kind:"node", type:"data.op", preset:"disc", title:"کد تخفیف", desc:"بررسی و اعمال کد تخفیف"},
     {kind:"node", type:"data.op", preset:"sub_add", title:"فعال‌سازی اشتراک", desc:"تمدید/فعال‌سازی دورهٔ کاربر"},
     {kind:"node", type:"data.op", preset:"sub_del", title:"لغو اشتراک", desc:"لغو دورهٔ کاربر"},
+    {kind:"action", act:"discs", title:"مدیریت کدهای تخفیف", desc:"ساخت و حذف کدهای تخفیف ربات"},
   ]},
   {id:"users", title:"مدیریت کاربر", icon:"users", items:[
     {kind:"node", type:"flow.ask", preset:"ticket", title:"میز پشتیبانی", desc:"تیکت بین کاربر و کارکنان"},
     {kind:"action", act:"staff", title:"کارکنان میز", desc:"افزودن حداکثر ۵ کارمند پشتیبانی"},
     {kind:"node", type:"ui.message", preset:"share", title:"دعوت دوستان", desc:"دکمهٔ اشتراک‌گذاری لینک دعوت"},
+    {kind:"action", act:"broadcast", title:"پیام همگانی", desc:"ارسال پیام به همهٔ کاربران ربات"},
+  ]},
+  {id:"bot", title:"تنظیمات ربات", icon:"bot", items:[
+    {kind:"action", act:"settings", title:"تنظیمات ربات", desc:"نام، عضویت اجباری، پشتیبانی و پاداش دعوت"},
+    {kind:"action", act:"group", title:"مدیریت گروه و کانال", desc:"خوش‌آمد، کپچا، قفل‌ها، ضداسپم، کانال"},
+    {kind:"action", act:"growth", title:"ربات رشد", desc:"لینک دعوت اختصاصی و پاداش عضویت"},
+    {kind:"action", act:"agent", title:"عامل هوشمند", desc:"شخصیت، دانش و تست گفتگوهای هوشمند"},
   ]},
   {id:"utils", title:"ابزارها", icon:"note", items:[
     {kind:"action", act:"health", title:"سلامت ربات", desc:"بررسی مسیرها، بن‌بست‌ها و متغیرها"},
@@ -410,7 +428,10 @@ const STReg = {
     const h = {"Content-Type":"application/json"};
     const init = (window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp.initData) || "";
     if(init) h["X-Init-Data"] = init;
-    const wk = new URLSearchParams(location.search).get("key");
+    /* ورود ادمین از مرورگر: کلید در localStorage «wk» (الگوی app.js) یا پارامتر key */
+    let wk = null;
+    try{ wk = localStorage.getItem("wk") || null; }catch(_){}
+    wk = wk || new URLSearchParams(location.search).get("key");
     if(wk) h["X-Admin-Key"] = wk;
     return h;
   },

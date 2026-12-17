@@ -45,7 +45,23 @@ const STCanvas = {
     this.ctlBox.appendChild(this.zLabel);
     this.ctlBox.appendChild(mkBtn("zout", "کوچک‌نمایی", () => this.zoomBy(1 / 1.2)));
     this.ctlBox.appendChild(mkBtn("fit", "نمایش کل نقشه", () => this.fit()));
+    this.ctlBox.appendChild(mkBtn("layers", "چیدمان خودکار (مرتب‌سازی ستونی)", () => this.autoLayout()));
     root.appendChild(this.ctlBox);
+    /* جستجوی نود — نوار مستقل زیر کنترل‌های بزرگ‌نمایی */
+    this.searchBox = document.createElement("div");
+    this.searchBox.className = "cv-search";
+    this.searchBox.innerHTML = '<input type="search" placeholder="جستجوی کارت…" aria-label="جستجوی کارت">';
+    const sIn = this.searchBox.querySelector("input");
+    sIn.addEventListener("input", () => this.searchNodes(sIn.value));
+    sIn.addEventListener("keydown", e => {
+      if(e.key === "Enter"){
+        const first = this._searchHits && this._searchHits[0];
+        if(first){ this.ctx.select([first]); this.focusNode(first); }
+        e.preventDefault();
+      }
+      if(e.key === "Escape"){ sIn.value = ""; this.searchNodes(""); sIn.blur(); e.stopPropagation(); }
+    });
+    root.appendChild(this.searchBox);
 
     this.hint = document.createElement("div");
     this.hint.className = "canvas-hint";
@@ -366,6 +382,80 @@ const STCanvas = {
     this.ctx.saveCam(this.cam);
   },
   loadCam(cam){ if(cam && typeof cam.z === "number"){ this.cam = {x: cam.x || 0, y: cam.y || 0, z: Math.min(1.5, Math.max(0.16, cam.z))}; this.applyCam(); } },
+
+  /* ─────────── جستجوی نود: برجسته‌سازی + پرش با Enter ─────────── */
+  searchNodes(q){
+    q = String(q || "").trim().toLowerCase();
+    this._searchHits = [];
+    if(!this.world) return;
+    const hits = new Set();
+    if(q){
+      for(const [id, n] of Object.entries(STModel.nodes)){
+        const T = STReg.type(n.type) || {};
+        const hay = ((n.title || "") + " " + id + " " + (T.title || "") + " " + (n.settings && (n.settings.text || n.settings.ai_prompt || "") || "")).toLowerCase();
+        if(hay.includes(q)){ hits.add(id); this._searchHits.push(id); }
+      }
+    }
+    this.world.querySelectorAll(".node").forEach(el => el.classList.toggle("hit", hits.has(el.dataset.id)));
+  },
+
+  /* ─────────── پرش و مرکزکردن یک نود ─────────── */
+  focusNode(id){
+    const p = this.posOf(id); if(!p) return;
+    const el = this.world.querySelector('.node[data-id="' + id + '"]');
+    const r = this.root.getBoundingClientRect();
+    const w = el ? el.offsetWidth : 230, h = el ? el.offsetHeight : 110;
+    this.cam.z = Math.max(this.cam.z, .8);
+    this.cam.x = r.width / 2 - (p.x + w / 2) * this.cam.z;
+    this.cam.y = r.height / 2 - (p.y + h / 2) * this.cam.z;
+    this.applyCam();
+    this.ctx.saveCam(this.cam);
+    if(el){ el.classList.add("hit"); setTimeout(() => el.classList.remove("hit"), 1600); }
+  },
+
+  /* ─────────── چیدمان خودکار ستونی (منتقل از استودیو قدیمی) ─────────── */
+  autoLayout(){
+    const doc = STModel.doc, wf = STModel.wf;
+    if(!wf || !Object.keys(wf.nodes).length) return;
+    const rt = doc.bot.runtime;
+    const cols = new Map();
+    const visit = (id, depth, seen) => {
+      if(!id || !wf.nodes[id] || (seen && seen.has(id)) || depth > 8) return;
+      seen = seen || new Set(); seen.add(id);
+      const d = Math.min(depth, 8);
+      if(!cols.has(d)) cols.set(d, []);
+      if(!cols.get(d).includes(id)) cols.get(d).push(id);
+      const n = wf.nodes[id];
+      (n.outputs || []).forEach(p => { const to = STModel._portTarget(p); if(to) visit(to, d + 1, new Set(seen)); });
+      if(n.next) visit(n.next, d + 1, new Set(seen));
+    };
+    if(wf.id === "wf_main" || doc.workflows.length === 1){
+      visit(rt.start || wf.entry, 0);
+      if(rt.fallback) visit(rt.fallback, 0);
+      Object.values(rt.commands || {}).forEach(x => visit(x, 0));
+    } else {
+      visit(wf.entry, 0);
+    }
+    /* نودهای بی‌راه: به ستون آخر */
+    const placed = new Set([...cols.values()].flat());
+    const rest = Object.keys(wf.nodes).filter(id => !placed.has(id));
+    if(rest.length) cols.set((Math.max(-1, ...cols.keys()) + 1), rest);
+    const X0 = 80, Y0 = 60, DX = 320, DY = 190;
+    const moves = [];
+    for(const [d, ids] of [...cols.entries()].sort((a, b) => a[0] - b[0])){
+      ids.forEach((id, i) => moves.push({id, x: X0 + d * DX, y: Y0 + i * DY}));
+    }
+    if(!moves.length) return;
+    const before = {};
+    moves.forEach(m => before[m.id] = Object.assign({}, this.posOf(m.id)));
+    STModel.push({
+      label: "چیدمان خودکار",
+      redo(){ moves.forEach(m => { doc.view.nodes[m.id] = {x: m.x, y: m.y}; }); },
+      undo(){ moves.forEach(m => { doc.view.nodes[m.id] = STClone(before[m.id]); }); },
+    });
+    this.render();
+    setTimeout(() => this.fit(), 30);
+  },
 
   /* ─────────── رندر ─────────── */
   render(){

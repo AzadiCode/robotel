@@ -19,7 +19,7 @@ const WK = (() => { try{
 const API_BASE = "";
 
 let S = {
-  view: "studio", btab: "home", atab: "wallet", sbot: null,
+  view: "bots", btab: "home", atab: "wallet", sbot: null,
   bots: [], wallet: { tokens: 0, streak: 0, can_claim: false, next_reward: 2, refs: 0 }, cfg: {}, packs: [], media: [], used: 0,
   ref: { link: "", count: 0 }, joined: null, templates: [], admin: false, subs: [], cur: null, busy: false, fresh: false,
   ideas: [], sheet: null, uploads: [], stats: null, pickKey: null, tasks: [], plan: null, emojis: undefined
@@ -180,11 +180,26 @@ async function load(){
 }
 async function sync(){ try{ takeMe(await api("/api/me")); return true; }catch(_){ return false; } }
 
-const TABS = [["studio", "studio", "استودیو"], ["bots", "bot", "ربات‌ها"], ["miniapp", "layers", "مینی‌اپ"], ["media", "photo", "رسانه"], ["userbot", "person", "یوزربات"], ["account", "wallet", "حساب"]];   // ساخت با AI در پنل استودیو است؛ صفحهٔ مستقل ساخت حذف شد
+const TABS = [["bots", "bot", "ربات‌ها"], ["miniapp", "layers", "مینی‌اپ"], ["media", "photo", "رسانه"], ["userbot", "person", "یوزربات"], ["account", "wallet", "حساب"]];   // استودیو مسیر مستقل دارد (studio.html) — ورود از داک و صفحهٔ ربات
+/* استودیوی واحد (موتور جریان نسخهٔ ۲) — تنها مسیر ورود به استودیو؛ ربات جاری/آخرین ربات را با خودش می‌برد */
+function studioURL(botId){
+  const q = new URLSearchParams(location.search); const key = q.get("key");
+  const u = new URL("/studio.html", location.origin);
+  if(botId) u.searchParams.set("bot", botId);
+  else if(S.sbot) u.searchParams.set("bot", S.sbot);
+  else if(S.bots && S.bots.length){ const last = S.bots[0]; if(last) u.searchParams.set("bot", last.id); }
+  if(key) u.searchParams.set("key", key);
+  return u.toString();
+}
+function stStudioGo(){
+  stGuardClose(() => { stSaveNow(); location.href = studioURL(); });
+}
 $("#dpanel").innerHTML = TABS.map(([k, ic, t]) => `<button class="dn" data-go="${k}" aria-label="${t}" title="${t}">${IC[ic]}</button>`).join("") +
-  /* استودیوی نسل جدید (موتور جریان نسخهٔ ۲) — ورودی اصلی از داک محصول */
-  (() => { const q = new URLSearchParams(location.search); const key = q.get("key");
-    return `<a class="dn" style="display:flex;position:relative;text-decoration:none" href="/studio.html${key ? "?key=" + encodeURIComponent(key) : ""}" aria-label="استودیوی جدید" title="استودیوی جدید (موتور جریان، شبیه‌ساز و دیباگر)">${IC.studio}<span style="position:absolute;inset-block-end:2px;inset-inline-end:3px;font-size:8px;background:var(--acc,#4da3ff);color:#fff;border-radius:6px;padding:0 4px;line-height:1.5">۲</span></a>`; })();
+  `<a class="dn" id="dkStudio" style="display:flex;position:relative;text-decoration:none" href="/studio.html" aria-label="استودیو" title="استودیو — ساخت و ویرایش جریان ربات (موتور جریان، شبیه‌ساز و دیباگر)">${IC.studio}</a>`;
+document.addEventListener("click", e => {
+  const a = e.target.closest("#dkStudio");
+  if(a){ e.preventDefault(); stStudioGo(); }
+});
 function setDock(on){ $("#dock").classList.toggle("open", on); $("#dscrim").classList.toggle("on", on); }
 document.addEventListener("click", e => {
   const dk = e.target.closest("#dock");
@@ -230,6 +245,7 @@ function render(){
 function goTo(where){
   setDock(false);
   if(S.busy) return toast("کار قبلی هنوز تمام نشده؛ کمی صبر کن");
+  if(where === "studio") return stStudioGo();   // استودیو مسیر مستقل واحد دارد
   stGuardClose(() => stGo(where));
 }
 function stGo(where){
@@ -891,7 +907,7 @@ Object.assign(A, {
     S.bots.length && sync();
     archMade(d);
   }),
-  madetest: () => { closeSheet(); const b = S.cur; S.view = "studio"; ST.botId = null; closeSheet(); render(); setTimeout(() => A.simopen(), 350); },
+  madetest: () => { closeSheet(); const b = S.cur; if(b){ S.sbot = b.id; } location.href = studioURL(b ? b.id : null); },   // تست زنده: استودیوی واحد با اجرای آزمایشی
   madebot: () => { closeSheet(); S.view = "bot"; S.btab = "home"; render(); scrollTo(0, 0); },
 });
 document.addEventListener("click", e => {
@@ -1032,10 +1048,10 @@ const csvOf = items => { const q = v => '"' + String(v ?? "").replace(/"/g, '""'
   return ["time,section,name,username,answers", ...items.map(r => [r.t, r.title, r.name, r.un, (r.qa || []).map(([a, b]) => a + ": " + b).join(" | ") || r.text].map(q).join(","))].join("\n"); };
 
 Object.assign(A, {
-  studio: () => { const b = S.cur; if(!b) return toast("اول یک ربات انتخاب کن"); S.view = "studio"; S.btab = "home"; S.sbot = b.id; closeSheet(); render(); },
+  studio: () => { const b = S.cur; if(!b) return toast("اول یک ربات انتخاب کن"); closeSheet(); location.href = studioURL(b.id); },   // ورود به استودیوی واحد
   stback: () => stGuardClose(() => { stSaveNow(); S.view = "bot"; S.btab = "home"; closeSheet(); render(); scrollTo(0, 0); }),
   stbots: () => stGuardClose(() => { stSaveNow(); S.view = "studio"; S.cur = null; S.sbot = null; ST.botId = null; render(); }),
-  spick: el => { const b = S.bots.find(x => x.id === el.dataset.id); if(!b) return; S.cur = b; S.sbot = b.id; S.view = "studio"; ST.botId = null; render(); },
+  spick: el => { const b = S.bots.find(x => x.id === el.dataset.id); if(!b) return; S.cur = b; S.sbot = b.id; location.href = studioURL(b.id); },
   stadd: () => addNode(),
   stzin: () => { const cv = $("#stc"); if(cv) stZoomAt(cv.clientWidth / 2, cv.clientHeight / 2, 1.22, true); },
   stzout: () => { const cv = $("#stc"); if(cv) stZoomAt(cv.clientWidth / 2, cv.clientHeight / 2, 1 / 1.22, true); },

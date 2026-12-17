@@ -29,14 +29,17 @@ const STApp = {
     this.toastEl = root.querySelector("#stToast");
     this.scrim = root.querySelector("#stScrim");
 
-    /* تم */
+    /* تم — پیش‌فرض تیره (استاندارد طراحی استودیو)؛ کاربر می‌تواند روشن کند */
     const savedTheme = localStorage.getItem("azadi.studio2.theme");
-    const tgTheme = window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp.colorScheme;
-    document.documentElement.dataset.theme = savedTheme || (tgTheme === "light" ? "light" : "dark");
+    document.documentElement.dataset.theme = savedTheme || "dark";
 
     await STReg.load();
     this.live = STReg.live;
     this.botId = new URLSearchParams(location.search).get("bot");
+
+    /* فهرست ربات‌های کاربر — تعویض ربات از خود استودیو (مسیر یگانه) */
+    this.bots = [];
+    if(this.live) await this.loadBots();
 
     STCanvas.init(this.canvasEl, {
       app: this,
@@ -56,20 +59,108 @@ const STApp = {
     if(this.botId && this.live){
       doc = await this.loadFromServer(this.botId);
     }
+    if(!doc && this.bots.length && !this.botId){
+      /* ورود زنده بدون انتخاب ربات: انتخابگر ربات (نه حالت نمونه‌اولیه) */
+      STModel.load(STModel.blank("ربات تازه"));
+      STModel.on("change", () => this.onModelChange());
+      this.bindGlobalKeys();
+      this.scrim.onclick = () => { if(Date.now() - (this._openedAt || 0) > 280) this.closeDrawers(); };
+      this.renderAll();
+      this.showBotPicker();
+      return;
+    }
     if(!doc){
       const draft = this.readDraft();
-      if(draft){ doc = draft; this.toast("پیش‌نویس ذخیره‌شده بازیابی شد", "ok"); }
+      if(draft && (!this.botId || !this._draftBot || this._draftBot === this.botId)){
+        doc = draft; this.toast("پیش‌نویس ذخیره‌شده بازیابی شد", "ok");
+      }
     }
     if(!doc) doc = STModel.blank("ربات تازه");
+    this._finishLoad(doc);
+  },
+
+  _finishLoad(doc){
     STModel.load(doc);
     if(doc.view && doc.view.cam) STCanvas.loadCam(doc.view.cam);
     else if(Object.keys(doc.workflows[0].nodes).length) setTimeout(() => STCanvas.fit(), 50);
-
     STModel.on("change", () => this.onModelChange());
-    this.bindGlobalKeys();
-    this.scrim.onclick = () => { if(Date.now() - (this._openedAt || 0) > 280) this.closeDrawers(); };
+    if(!this._boundKeys) { this.bindGlobalKeys(); this._boundKeys = true; }
+    if(!this._scrimBound){ this.scrim.onclick = () => { if(Date.now() - (this._openedAt || 0) > 280) this.closeDrawers(); }; this._scrimBound = true; }
+    this.sel = []; this._bps = new Set(); this._liveRun = null; this.run = null;
+    STCanvas.clearRun();
     this.renderAll();
     if(!Object.keys(STModel.nodes).length && !doc._restored) setTimeout(() => this.showWelcome(), 300);
+  },
+
+  /* فهرست ربات‌های کاربر از /api/me */
+  async loadBots(){
+    try{
+      const r = await fetch("api/me", {headers: STReg._headers()});
+      if(!r.ok) return;
+      const d = await r.json();
+      this.bots = (d && d.bots) || [];
+      this.me = (d && d.me) || null;
+      this.plan = (d && d.plan) || null;
+      const cur = this.bots.find(b => b.id === this.botId);
+      if(cur && cur.name && STModel.doc) STModel.setMeta({name: cur.name});
+    }catch(_){ this.bots = []; }
+  },
+
+  /* انتخابگر ربات — ورود بدون ?bot یا تعویض ربات */
+  showBotPicker(){
+    const body = document.createElement("div");
+    body.innerHTML = this.bots.length
+      ? '<div class="help-t" style="margin:0 0 10px">کدام ربات را ویرایش می‌کنی؟</div>'
+      : '<div class="cs-empty">هنوز رباتی نداری؛ یک ربات تازه بساز.</div>';
+    this.bots.forEach(b => {
+      const row = document.createElement("button");
+      row.className = "li";
+      row.style.cssText = "display:flex;gap:10px;align-items:center;width:100%;text-align:start;padding:10px 12px;border:1px solid var(--line);border-radius:10px;margin-bottom:6px;background:var(--bg2)";
+      row.innerHTML = '<span class="dot' + (b.active ? " on" : "") + '"></span><span style="flex:1"><b>' + STForms.esc(b.name) + "</b><small style='display:block;color:var(--tx3);font-size:10.5px'>" +
+        (b.active ? "@" + STForms.esc(b.username || "") : "غیرفعال") + " · " + (b.config && b.config.nodes ? Object.keys(b.config.nodes).length : 0) + " بخش</small></span>";
+      row.onclick = () => this.switchBot(b.id);
+      body.appendChild(row);
+    });
+    const mk = document.createElement("button");
+    mk.className = "btn btn-primary";
+    mk.style.width = "100%";
+    mk.innerHTML = STForms.ic("plus", 13) + "ربات تازه (رایگان، بدون هوش مصنوعی)";
+    mk.onclick = async () => {
+      const name = prompt("نام ربات:", "ربات تازه");
+      if(name === null) return;
+      try{
+        const r = await fetch("api/bots/new", {method: "POST", headers: STReg._headers(),
+          body: JSON.stringify({name: (name || "ربات تازه").slice(0, 30)})});
+        const d = await r.json().catch(() => ({}));
+        if(!r.ok){ this.toast(d.error || "ساخت ربات ناموفق بود", "err"); return; }
+        this.switchBot(d.bot.id);
+      }catch(_){ this.toast("خطای شبکه در ساخت ربات", "err"); }
+    };
+    body.appendChild(mk);
+    if(!this.live){
+      const proto = document.createElement("button");
+      proto.className = "btn";
+      proto.style.cssText = "width:100%;margin-top:8px";
+      proto.textContent = "ادامه در حالت نمونه‌اولیه (بدون سرور)";
+      proto.onclick = () => this.closeModal();
+      body.appendChild(proto);
+    }
+    this.modal("انتخاب ربات", body);
+  },
+
+  /* تعویض ربات در همان استودیو */
+  async switchBot(botId){
+    if(this._dirty) await this.saveNow();
+    this.botId = botId;
+    const u = new URL(location.href);
+    u.searchParams.set("bot", botId);
+    history.replaceState(null, "", u.toString());
+    this.closeModal();
+    this.toast("در حال بارگذاری ربات…", "");
+    const doc = this.live ? await this.loadFromServer(botId) : null;
+    this._finishLoad(doc || STModel.blank("ربات تازه"));
+    this.refreshTop();
+    setTimeout(() => STCanvas.fit(), 80);
   },
 
   /* ═══════════ نوار بالا ═══════════ */
@@ -82,11 +173,24 @@ const STApp = {
       b.setAttribute("aria-label", title || "");
       return b;
     };
+    /* بازگشت به داشبورد محصول */
+    this.btnBack = mk(STForms.ic("back", 16), "iconbtn", "بازگشت به داشبورد");
+    this.btnBack.onclick = () => {
+      if(this._dirty) this.saveNow();
+      location.href = "/";
+    };
+    t.appendChild(this.btnBack);
+
     /* برند */
     const brand = document.createElement("div");
     brand.className = "brand";
     brand.innerHTML = '<span class="logo"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="#fff" stroke-width="2"><path d="M4 7a3 3 0 0 1 3-3h10a3 3 0 0 1 3 3v8a3 3 0 0 1-3 3H9l-4 4v-4h1a3 3 0 0 1-3-3z"/></svg></span><span>استودیو<small>آزادی</small></span>';
     t.appendChild(brand);
+
+    /* انتخاب/تعویض ربات */
+    this.btnBot = mk("", "bot-switch", "تعویض ربات");
+    this.btnBot.onclick = () => { this.closeModal(); this.showBotPicker(); };
+    t.appendChild(this.btnBot);
 
     /* نام پروژه */
     this.nameInput = document.createElement("input");
@@ -136,6 +240,9 @@ const STApp = {
     this.btnData = mk(STForms.ic("vars", 15), "iconbtn t-optional", "متغیرها و جداول");
     this.btnData.onclick = () => this.showData();
     t.appendChild(this.btnData);
+    this.btnSettings = mk(STForms.ic("gear", 15), "iconbtn t-optional", "تنظیمات ربات (عضویت، پشتیبانی، پاداش دعوت)");
+    this.btnSettings.onclick = () => this.showSettings();
+    t.appendChild(this.btnSettings);
     this.btnAI = mk(STForms.ic("ai", 15), "iconbtn t-optional", "دستیار هوشمند (اختیاری)");
     this.btnAI.onclick = () => this.aiPanel();
     t.appendChild(this.btnAI);
@@ -187,6 +294,15 @@ const STApp = {
     this.btnEvents.querySelector(".cs-count").textContent = String(nEv);
     if(this.nameInput && STModel.doc && this.nameInput.value !== STModel.doc.meta.name && document.activeElement !== this.nameInput)
       this.nameInput.value = STModel.doc.meta.name;
+    /* نام/وضعیت ربات جاری در سوئیچ */
+    if(this.btnBot){
+      const b = (this.bots || []).find(x => x.id === this.botId);
+      const live = this.live && this.botId;
+      this.btnBot.innerHTML = '<span class="dot' + (b && b.active ? " on" : "") + '"></span><b>' +
+        STForms.esc((STModel.doc && STModel.doc.meta.name) || (b && b.name) || "پروژهٔ محلی") + "</b>" +
+        '<small>' + (live ? (b && b.active ? "فعال" : "غیرفعال") + (b && b.username ? " · @" + STForms.esc(b.username) : "") : "نمونهٔ اولیه") + "</small>" + STForms.ic("chev", 12);
+      this.btnBot.title = live ? "تعویض ربات (فعلی: " + STForms.esc(b && b.name || "") + ")" : "حالت نمونهٔ اولیه — بدون سرور";
+    }
   },
 
   setMode(m){
@@ -195,9 +311,66 @@ const STApp = {
     this.segMode.querySelectorAll("button").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.mode === m)));
     this.canvasWrap.hidden = m === "simple";
     this.simpleEl.hidden = m !== "simple";
+    this.renderWorkflowBar();
     if(m !== "simple") setTimeout(() => STCanvas.render(), 20);
     if(m === "debug") this.ensureTestUI();
     this.renderAll();
+  },
+
+  /* ═══════════ نوار جریان‌ها (زیرجریان‌های قابل استفاده مجدد) ═══════════ */
+  renderWorkflowBar(){
+    if(!this.wfBar){
+      this.wfBar = document.createElement("div");
+      this.wfBar.className = "wf-bar";
+      this.wfBar.setAttribute("role", "tablist");
+      this.wfBar.setAttribute("aria-label", "جریان‌های پروژه");
+      this.main.insertBefore(this.wfBar, this.canvasWrap);
+    }
+    const doc = STModel.doc;
+    if(!doc){ this.wfBar.hidden = true; return; }
+    this.wfBar.hidden = false;
+    this.wfBar.innerHTML = "";
+    doc.workflows.forEach(wf => {
+      const tab = document.createElement("button");
+      tab.className = "wf-tab" + (wf.id === STModel.wfId ? " on" : "");
+      tab.setAttribute("role", "tab");
+      tab.setAttribute("aria-selected", String(wf.id === STModel.wfId));
+      const count = Object.keys(wf.nodes || {}).length;
+      tab.innerHTML = STForms.ic(wf.id === "wf_main" ? "start" : "call", 12) +
+        "<span>" + STForms.esc(wf.title || wf.id) + "</span><small>" + count + " کارت</small>";
+      tab.title = wf.id + " — کلیک: نمایش، دابل‌کلیک: تغییر نام";
+      tab.onclick = () => { if(STModel.wfId !== wf.id){ STModel.switchWorkflow(wf.id); this.sel = []; STCanvas.select([]); this.renderAll(); setTimeout(() => STCanvas.fit(), 40); } };
+      tab.ondblclick = () => {
+        const name = prompt("نام جریان:", wf.title);
+        if(name && name.trim() && name.trim() !== wf.title){ STModel.renameWorkflow(wf.id, name.trim().slice(0, 40)); this.renderAll(); }
+      };
+      this.wfBar.appendChild(tab);
+      /* حذف زیرجریان */
+      if(wf.id !== "wf_main"){
+        const del = document.createElement("span");
+        del.className = "wf-x";
+        del.title = "حذف این زیرجریان";
+        del.innerHTML = "✕";
+        del.onclick = e => {
+          e.stopPropagation();
+          if(confirm("زیرجریان «" + (wf.title || wf.id) + "» و " + count + " کارتش حذف شود؟")){
+            if(STModel.removeWorkflow(wf.id)){ this.sel = []; this.renderAll(); }
+          }
+        };
+        tab.appendChild(del);
+      }
+    });
+    const add = document.createElement("button");
+    add.className = "wf-add";
+    add.title = "زیرجریان جدید (ماژول قابل استفاده مجدد)";
+    add.innerHTML = STForms.ic("plus", 12) + "زیرجریان";
+    add.onclick = () => {
+      const id = STModel.addWorkflow();
+      this.renderAll();
+      this.toast("زیرجریان ساخته شد؛ با کارت «زیرجریان» از پالت منطق از جریان اصلی صداش بزن", "ok");
+      setTimeout(() => { const inp = this.wfBar.querySelector(".wf-tab.on"); inp && inp.focus(); }, 30);
+    };
+    this.wfBar.appendChild(add);
   },
 
   /* ═══════════ پالت ═══════════ */
@@ -311,6 +484,7 @@ const STApp = {
     if(preset === "list") settings.list = {table: null, scope: "my", limit: 5, line: "#{n} · {item}"};
     if(preset === "share"){ /* دکمهٔ دعوت روی نود تازه */ }
     if(preset === "ticket") settings.ticket = true;
+    if(preset === "menu") settings.text = "یکی از گزینه‌ها را انتخاب کن:";
     if(["set","add","random","pick","calc","remind","notify","fetch","db_add","db_get","disc","sub_add","sub_del"].includes(preset))
       on_entry.push(STForms.newOp(preset));
     const id = STModel.addNode(it.type, {
@@ -320,6 +494,12 @@ const STApp = {
     /* دکمهٔ دعوت برای پریست share */
     if(preset === "share"){
       STModel.addPort(id, {id: "btn_0_0", mode: "user", kind: "share", label: "دعوت دوستان", target: "", ops: []});
+    }
+    /* منوی چندمسیری: سه دکمهٔ آماده برای وصل‌کردن */
+    if(preset === "menu"){
+      STModel.addPort(id, {id: "btn_0_0", mode: "user", kind: "goto", label: "گزینهٔ ۱", target: null, ops: []});
+      STModel.addPort(id, {id: "btn_0_1", mode: "user", kind: "goto", label: "گزینهٔ ۲", target: null, ops: []});
+      STModel.addPort(id, {id: "btn_0_2", mode: "user", kind: "goto", label: "گزینهٔ ۳", target: null, ops: []});
     }
     /* حالت ساده: اتصال خودکار به انتهای زنجیره */
     if(this.mode === "simple") this.autoConnectEnd(id);
@@ -362,13 +542,492 @@ const STApp = {
     } else if(act === "export"){
       this.exportFile();
     } else if(act === "versions"){
-      this.toast(this.live ? "تاریخچه نسخه‌ها در حالت زنده از سرور خوانده می‌شود (PUT/versions)" : "در محیط نمونه‌اولیه، از خروجی فایل برای نگه‌داشتن نسخه استفاده کن", "");
+      this.showVersions();
     } else if(act === "data"){
       this.showData();
     } else if(act === "staff"){
       this.showStaff();
     } else if(act === "integrations"){
       this.toast("گاوصندوق اعتبارنامه‌ها در فاز ۶ سند معماری فعال می‌شود؛ الان اعتبارنامه‌ای در ساختار جریان ذخیره نمی‌شود", "");
+    } else if(act === "settings"){
+      this.showSettings();
+    } else if(act === "group"){
+      this.showGroupSettings();
+    } else if(act === "growth"){
+      this.showGrowth();
+    } else if(act === "agent"){
+      this.showAgent();
+    } else if(act === "discs"){
+      this.showDiscounts();
+    } else if(act === "broadcast"){
+      this.showBroadcast();
+    } else if(act === "tables"){
+      this.showTables();
+    } else if(act === "media"){
+      this.showMediaLibrary();
+    }
+  },
+
+  /* ═══════════ تنظیمات ربات (منتقل از استودیو قدیمی — botSheet) ═══════════ */
+  showSettings(){
+    const st = STModel.doc.settings;
+    const j = st.join || {channels: ["", ""], text: ""};
+    const dk = st.desk || {};
+    const ref = st.ref || {var: "", amount: "", text: ""};
+    const body = document.createElement("div");
+    body.innerHTML =
+      '<div class="fld"><label>عضویت اجباری کل ربات (تا ۳ کانال)</label><input class="s-chs" type="text" dir="ltr" value="' + STForms.esc((j.channels || []).join(" ")) + '" placeholder="@channel1 @channel2"></div>' +
+      '<div class="help-t">این قفلِ کل ربات است. برای قفلِ فقط یک کارت یا دکمه، از همان کارت/دکمه تنظیم کن. خالی‌کردن این فیلد قفل را برمی‌دارد.</div>' +
+      '<div class="fld"><label>پیام درخواست عضویت</label><textarea class="s-jtext" rows="2">' + STForms.esc(j.text || "") + '</textarea></div>' +
+      '<div class="ins-sec"><h4>پشتیبانی و تیکت</h4>' +
+      '<div class="fld"><label>آیدی عددی پشتیبان‌ها (تا ۵ نفر، با کاما)</label><input class="s-staff" type="text" dir="ltr" value="' + STForms.esc((dk.staff || []).join(", ")) + '" placeholder="123456789, 987654321"></div>' +
+      '<div class="fld"><label>پیام بسته‌شدن تیکت ({ticket_no} هم می‌تواند داشته باشد)</label><input class="s-closed" type="text" value="' + STForms.esc(dk.closed || "") + '" placeholder="تیکت #{ticket_no} بسته شد."></div>' +
+      '<div class="fld"><label>متن دکمهٔ پاسخ کاربر</label><input class="s-rbtn" type="text" value="' + STForms.esc(dk.reply_btn || "") + '" placeholder="پاسخ به پشتیبانی"></div></div>' +
+      '<div class="ins-sec"><h4>پاداش دعوت</h4>' +
+      '<div class="fld"><label>متغیر پاداش (مثل coins)</label><input class="s-rv" type="text" dir="ltr" value="' + STForms.esc(ref.var || "") + '"></div>' +
+      '<div class="fld"><label>مقدار پاداش هر دعوت</label><input class="s-ra" type="text" dir="ltr" value="' + STForms.esc(String(ref.amount != null ? ref.amount : "")) + '" placeholder="5"></div>' +
+      '<div class="fld"><label>پیام برای دعوت‌کننده (اختیاری)</label><input class="s-rt" type="text" value="' + STForms.esc(ref.text || "") + '" placeholder="یک نفر با لینک تو آمد. سکه‌های تو: {coins}"></div>' +
+      '<div class="help-t">لینک و تعداد دعوت‌ها با {ref_link} و {refs} در متن‌ها قابل نمایش است؛ فقط عضویت واقعی شمرده می‌شود.</div></div>';
+    const save = document.createElement("button");
+    save.className = "btn btn-primary";
+    save.textContent = "ذخیره";
+    save.onclick = () => {
+      const chs = body.querySelector(".s-chs").value.split(/[\s,،]+/).map(x => x.trim()).filter(Boolean).slice(0, 3);
+      const staff = body.querySelector(".s-staff").value.split(/[\s,،]+/).map(x => x.trim().replace(/[۰-۹]/g, c => "۰۱۲۳۴۵۶۷۸۹".indexOf(c))).filter(Boolean);
+      if(staff.some(x => !/^\d{5,15}$/.test(x)) || staff.length > 5){ this.toast("آیدی پشتیبان‌ها باید عددی باشد (حداکثر ۵ نفر)", "err"); return; }
+      const rv = body.querySelector(".s-rv").value.trim().toLowerCase().replace(/[^a-z0-9_]/g, "");
+      const ra = body.querySelector(".s-ra").value.trim();
+      if(rv && !/^-?\d+(\.\d+)?$/.test(ra)){ this.toast("مقدار پاداش دعوت باید عدد باشد", "err"); return; }
+      STModel.setSettings({
+        join: chs.length ? {channels: chs, text: body.querySelector(".s-jtext").value} : null,
+        desk: staff.length ? {staff: staff.map(Number), closed: body.querySelector(".s-closed").value.trim(), reply_btn: body.querySelector(".s-rbtn").value.trim()} : (st.desk && (st.desk.closed || st.desk.reply_btn) ? {staff: st.desk.staff || [], closed: body.querySelector(".s-closed").value.trim(), reply_btn: body.querySelector(".s-rbtn").value.trim()} : null),
+        ref: rv ? {var: rv, amount: ra, text: body.querySelector(".s-rt").value.trim()} : null,
+      });
+      this.closeModal();
+      this.toast("تنظیمات ربات ذخیره شد", "ok");
+      this.scheduleSave();
+    };
+    this.modal("تنظیمات ربات", body, [save]);
+  },
+
+  /* ═══════════ مدیریت گروه و کانال (منتقل از استودیو قدیمی — modSheet) ═══════════ */
+  showGroupSettings(){
+    const st = STModel.doc.settings;
+    const m0 = (st.mod && st.mod.raw) ? st.mod.raw : {};
+    const on = !!(st.mod && st.mod.on !== false);
+    const m = {
+      welcome: m0.welcome || "", welcome_del: m0.welcome_del != null ? m0.welcome_del : 60, goodbye: m0.goodbye || "",
+      rules: m0.rules || "", captcha: m0.captcha || {on: false, mins: 3}, lock: m0.lock || [], words: (m0.words || []).join("\n"),
+      flood: m0.flood || {n: 0, secs: 8}, action: m0.action || "warn", warns: m0.warns || {max: 3, then: "mute", mins: 60},
+      clean: m0.clean || [], report: m0.report !== false, channel: m0.channel || {id: "", button: {text: "", url: ""}, react: ""},
+    };
+    const LOCKS = [["link", "لینک"], ["forward", "فوروارد"], ["photo", "عکس"], ["video", "ویدیو"], ["sticker", "استیکر"], ["voice", "ویس"], ["document", "فایل"], ["contact", "مخاطب"], ["location", "موقعیت"], ["gif", "گیف"], ["game", "بازی"], ["poll", "نظرسنجی"]];
+    const CLEANS = [["join", "پیام عضویت"], ["left", "پیام خروج"], ["service", "پیام‌های سیستمی"], ["reply_bot", "ریپلای به ربات"]];
+    const body = document.createElement("div");
+    body.innerHTML =
+      '<div class="help-t" style="margin:0 0 10px">ربات را ادمین گروه/کانال کن تا کار کند (حذف پیام، محدودکردن، ارسال). بدون ادمین، تلگرام پیام‌ها را به ربات نشان نمی‌دهد.</div>' +
+      '<label class="switch"><input type="checkbox" class="g-on"' + (on ? " checked" : "") + '><span class="tr"></span>مدیریت گروه فعال باشد</label>' +
+      '<div class="ins-sec"><h4>خوش‌آمد و قوانین</h4>' +
+      '<div class="fld"><label>پیام خوش‌آمد ({name} و {group})</label><textarea class="g-w" rows="2">' + STForms.esc(m.welcome) + '</textarea></div>' +
+      '<div class="fld"><label>حذف خودکار خوش‌آمد بعد از (ثانیه؛ ۰ = نگه‌دار)</label><input class="g-wd" type="number" value="' + m.welcome_del + '"></div>' +
+      '<div class="fld"><label>پیام خداحافظی (اختیاری)</label><input class="g-g" type="text" value="' + STForms.esc(m.goodbye) + '"></div>' +
+      '<div class="fld"><label>قوانین گروه (با /rules)</label><textarea class="g-r" rows="2">' + STForms.esc(m.rules) + '</textarea></div></div>' +
+      '<div class="ins-sec"><h4>امنیت ورود (کپچا)</h4>' +
+      '<label class="switch"><input type="checkbox" class="g-cp"' + (m.captcha && m.captcha.on ? " checked" : "") + '><span class="tr"></span>عضو جدید تا زدن دکمه ساکت باشد</label>' +
+      '<div class="fld"><label>مهلت (دقیقه؛ بعدش اخراج)</label><input class="g-cpm" type="number" value="' + (m.captcha.mins || 3) + '"></div></div>' +
+      '<div class="ins-sec"><h4>قفل‌ها و ممنوعیت‌ها</h4>' +
+      '<div class="tbl-chips">' + LOCKS.map(([k, t]) => '<label class="chk"><input type="checkbox" class="g-lk" value="' + k + '"' + (m.lock.includes(k) ? " checked" : "") + "> " + t + "</label>").join("") + "</div>" +
+      '<div class="fld"><label>کلمات ممنوع (هر خط یک کلمه)</label><textarea class="g-wo" rows="2">' + STForms.esc(m.words) + '</textarea></div>' +
+      '<div class="fld"><label>ضداسپم: بیش از (تعداد) پیام در (ثانیه) — ۰ = خاموش</label><div style="display:flex;gap:6px"><input class="g-fn" type="number" value="' + (m.flood.n || 0) + '"><input class="g-fs" type="number" value="' + (m.flood.secs || 8) + '"></div></div></div>' +
+      '<div class="ins-sec"><h4>مجازات و اخطار</h4>' +
+      '<div class="fld"><label>وقتی قفل/کلمهٔ ممنوع رعایت نشد</label><select class="g-ac">' +
+        ["warn|پیام پاک شود و اخطار بگیرد", "mute|پیام پاک شود و ساکت شود", "delete|فقط پیام پاک شود"].map(x => { const [v, t] = x.split("|"); return '<option value="' + v + '"' + (m.action === v ? " selected" : "") + ">" + t + "</option>"; }).join("") + "</select></div>" +
+      '<div class="fld"><label>حداکثر اخطار</label><input class="g-wm" type="number" value="' + (m.warns.max || 3) + '"></div>' +
+      '<div class="fld"><label>بعد از رسیدن به سقف</label><select class="g-wt">' +
+        ["mute|ساکت شود", "ban|بن شود", "kick|اخراج شود"].map(x => { const [v, t] = x.split("|"); return '<option value="' + v + '"' + (m.warns.then === v ? " selected" : "") + ">" + t + "</option>"; }).join("") + "</select></div>" +
+      '<div class="fld"><label>مدت سکوت (دقیقه)</label><input class="g-wmin" type="number" value="' + (m.warns.mins || 60) + '"></div></div>' +
+      '<div class="ins-sec"><h4>تمیزکاری و گزارش</h4>' +
+      '<div class="tbl-chips">' + CLEANS.map(([k, t]) => '<label class="chk"><input type="checkbox" class="g-cl" value="' + k + '"' + (m.clean.includes(k) ? " checked" : "") + "> " + t + "</label>").join("") + "</div>" +
+      '<label class="switch"><input type="checkbox" class="g-rp"' + (m.report !== false ? " checked" : "") + '><span class="tr"></span>اعضا بتوانند با /report گزارش دهند</label></div>' +
+      '<div class="ins-sec"><h4>کانال</h4>' +
+      '<div class="fld"><label>آیدی کانال</label><input class="g-ci" type="text" dir="ltr" value="' + STForms.esc(m.channel.id || "") + '" placeholder="@mychannel یا -1001234567890"></div>' +
+      '<div class="fld"><label>دکمهٔ زیر پست‌ها (متن و لینک)</label><div style="display:flex;gap:6px"><input class="g-bt" type="text" value="' + STForms.esc((m.channel.button || {}).text || "") + '" placeholder="متن"><input class="g-bu" type="text" dir="ltr" value="' + STForms.esc((m.channel.button || {}).url || "") + '" placeholder="https://t.me/..."></div></div>' +
+      '<div class="fld"><label>واکنش خودکار (یک ایموجی)</label><input class="g-re" type="text" value="' + STForms.esc(m.channel.react || "") + '" placeholder="👍"></div>' +
+      '<div class="help-t">در چت ربات، روی هر پیام ریپلای کن و /post (یا /post 30 برای ۳۰ دقیقهٔ بعد) بفرست تا در کانال منتشر شود.</div></div>';
+    const save = document.createElement("button");
+    save.className = "btn btn-primary";
+    save.textContent = "ذخیره";
+    save.onclick = () => {
+      const g = c => body.querySelector(c);
+      const num = c => Number(g(c).value) || 0;
+      const fn = num(".g-fn"), fs = num(".g-fs");
+      const raw = {
+        welcome: g(".g-w").value.trim(), welcome_del: num(".g-wd"), goodbye: g(".g-g").value.trim(), rules: g(".g-r").value.trim(),
+        captcha: g(".g-cp").checked ? {on: true, mins: num(".g-cpm") || 3} : undefined,
+        lock: [...body.querySelectorAll(".g-lk:checked")].map(x => x.value),
+        words: g(".g-wo").value.split(/[\n,،]+/).map(x => x.trim()).filter(Boolean).slice(0, 60),
+        flood: fn >= 2 ? {n: fn, secs: fs || 8} : undefined,
+        action: g(".g-ac").value,
+        warns: {max: num(".g-wm") || 3, then: g(".g-wt").value, mins: num(".g-wmin") || 60},
+        clean: [...body.querySelectorAll(".g-cl:checked")].map(x => x.value),
+        report: g(".g-rp").checked,
+        channel: {id: g(".g-ci").value.trim(), button: {text: g(".g-bt").value.trim(), url: g(".g-bu").value.trim()}, react: g(".g-re").value.trim()},
+      };
+      if(raw.channel.id && !/^(@[A-Za-z][A-Za-z0-9_]{4,31}|-100\d{5,15})$/.test(raw.channel.id)){ this.toast("آیدی کانال معتبر نیست", "err"); return; }
+      STModel.setSettings({mod: g(".g-on").checked ? {on: true, raw} : {on: false, raw: null}});
+      this.closeModal();
+      this.toast("مدیریت گروه ذخیره شد", "ok");
+      this.scheduleSave();
+    };
+    this.modal("مدیریت گروه و کانال", body, [save]);
+  },
+
+  /* ═══════════ رشد (منتقل از استودیو قدیمی — growthSheet) ═══════════ */
+  showGrowth(){
+    const st = STModel.doc.settings;
+    const g0 = (st.growth && st.growth.raw) ? st.growth.raw : {};
+    const on = !!(st.growth && st.growth.on);
+    const body = document.createElement("div");
+    body.innerHTML =
+      '<div class="help-t" style="margin:0 0 10px">هر کاربر لینک دعوت مخصوص خودش می‌گیرد؛ فقط عضویت واقعی شمرده می‌شود و با خروجِ عضو، پاداش کسر می‌شود.</div>' +
+      '<label class="switch"><input type="checkbox" class="gr-on"' + (on ? " checked" : "") + '><span class="tr"></span>رشد فعال باشد</label>' +
+      '<div class="fld"><label>گروه/کانال رشد (ربات باید ادمینش باشد)</label><input class="gr-chat" type="text" dir="ltr" value="' + STForms.esc(g0.chat || "") + '" placeholder="@mychannel یا -100…"></div>' +
+      '<div class="fld"><label>پاداش هر دعوت تأییدشده</label><input class="gr-reward" type="number" value="' + (g0.reward != null ? g0.reward : 10) + '"></div>' +
+      '<div class="fld"><label>پاداش به کدام متغیر اضافه شود</label><input class="gr-var" type="text" dir="ltr" value="' + STForms.esc(g0.var || "points") + '"></div>' +
+      '<div class="fld"><label>سقف پاداش روزانه هر دعوت‌کننده</label><input class="gr-cap" type="number" value="' + (g0.per_day != null ? g0.per_day : 20) + '"></div>' +
+      '<label class="switch"><input type="checkbox" class="gr-cl"' + (g0.clawback !== false ? " checked" : "") + '><span class="tr"></span>با ترک عضو، پاداش کسر شود</label>' +
+      '<label class="switch"><input type="checkbox" class="gr-wallet"' + (g0.wallet ? " checked" : "") + '><span class="tr"></span>پاداش به کیف سکهٔ بازی هم اضافه شود</label>' +
+      '<div class="help-t">در متن کارت‌ها از {invite_link} و {invites} استفاده کن.</div>';
+    const save = document.createElement("button");
+    save.className = "btn btn-primary";
+    save.textContent = "ذخیره";
+    save.onclick = () => {
+      const g = c => body.querySelector(c);
+      const on2 = g(".gr-on").checked;
+      const chat = g(".gr-chat").value.trim();
+      if(on2 && !/^(@[A-Za-z][A-Za-z0-9_]{4,31}|-100\d{5,15})$/.test(chat)){ this.toast("شناسهٔ گروه/کانال رشد معتبر نیست", "err"); return; }
+      const raw = on2 ? {
+        on: true, chat,
+        reward: Math.max(0, Math.min(1000, Number(g(".gr-reward").value) || 10)),
+        var: g(".gr-var").value.trim().toLowerCase().replace(/[^a-z0-9_]/g, "") || "points",
+        per_day: Math.max(0, Math.min(200, Number(g(".gr-cap").value) || 20)),
+        clawback: g(".gr-cl").checked, wallet: g(".gr-wallet").checked,
+      } : null;
+      STModel.setSettings({growth: on2 ? {on: true, raw} : null});
+      this.closeModal();
+      this.toast("تنظیمات رشد ذخیره شد؛ ربات را ادمین گروه/کانال کن", "ok");
+      this.scheduleSave();
+    };
+    this.modal("ربات رشد", body, [save]);
+  },
+
+  /* ═══════════ عامل هوشمند (منتقل از استودیو قدیمی — agentSheet) ═══════════ */
+  showAgent(){
+    const aiNodes = Object.values(STModel.nodes).filter(n => n.type === "ai.chat");
+    if(!aiNodes.length){
+      const b = document.createElement("div");
+      b.innerHTML = '<div class="cs-empty">هنوز گفتگوی هوشمندی نداری. از پالت «پیام‌ها» کارت «گفتگوی هوشمند» اضافه کن؛ بعد اینجا شخصیت، دانش و تستش را کامل می‌کنی.</div>';
+      this.modal("عامل هوشمند", b);
+      return;
+    }
+    this._agn = this._agn && aiNodes.some(n => n.id === this._agn) ? this._agn : aiNodes[0].id;
+    const body = document.createElement("div");
+    body.innerHTML = '<div class="fld"><label>کدام گفتگوی هوشمند؟</label><select class="ag-node">' +
+      aiNodes.map(n => '<option value="' + n.id + '"' + (n.id === this._agn ? " selected" : "") + ">" + STForms.esc(n.title || n.id) + "</option>").join("") + "</select></div>" +
+      '<div class="fld"><label>شخصیت (دستور عامل)</label><textarea class="ag-prompt" rows="4">' + STForms.esc((aiNodes.find(n => n.id === this._agn).settings || {}).ai_prompt || "") + "</textarea></div>" +
+      '<div class="fld"><label>ابزارها: جستجو در جداول ربات (فهرست سفید — از تنظیمات همان کارت هم می‌شود)</label><div class="ag-tools help-t">جدول‌ها را در تنظیمات کارتِ گفتگو انتخاب کن.</div></div>' +
+      '<div class="ins-sec"><h4>دانش عامل</h4><div class="ag-kb"><div class="cs-empty">در حال دریافت…</div></div>' +
+      '<div class="fld"><label>عنوان (مثل ساعات کاری)</label><input class="ag-ktitle" type="text" maxlength="60"></div>' +
+      '<div class="fld"><label>متن دانش — هر خط یک نکته</label><textarea class="ag-ktext" rows="3" maxlength="4000"></textarea></div>' +
+      '<button class="btn btn-sm ag-add">' + STForms.ic("plus", 12) + 'افزودن به دانش</button></div>' +
+      '<div class="ins-sec"><h4>تست زنده</h4><div class="ag-out help-t">هزینهٔ هر تست مثل یک پیام هوشمند است.</div>' +
+      '<div style="display:flex;gap:6px"><input class="ag-q" type="text" placeholder="سؤال را بپرس…"><button class="btn ag-test">بپرس</button></div></div>';
+    body.querySelector(".ag-node").onchange = e => { this._agn = e.target.value; this.showAgent(); };
+    const kbBox = body.querySelector(".ag-kb");
+    const loadKb = () => {
+      if(!this.live || !this.botId){ kbBox.innerHTML = '<div class="help-t">دانش فقط در حالت زنده در دسترس است.</div>'; return; }
+      fetch("api/bots/" + encodeURIComponent(this.botId) + "/kb", {headers: STReg._headers()}).then(r => r.json()).then(d => {
+        const items = (d && d.items) || [];
+        kbBox.innerHTML = items.length ? "" : '<div class="help-t">هنوز دانشی نیست؛ ساعات کاری، آدرس و قیمت‌ها را اضافه کن.</div>';
+        items.forEach(k => {
+          const row = document.createElement("div");
+          row.className = "li";
+          row.style.cssText = "display:flex;gap:8px;align-items:center;padding:8px 10px;border:1px solid var(--line);border-radius:8px;margin-bottom:6px;background:var(--bg2)";
+          row.innerHTML = "<b>" + STForms.esc(k.t) + "</b><span style='flex:1;font-size:11px;color:var(--tx3)'>" + STForms.esc(String(k.x || "").slice(0, 70)) + "…</span>";
+          const rm = document.createElement("button");
+          rm.className = "rm"; rm.innerHTML = STForms.ic("trash", 12);
+          rm.onclick = async () => {
+            await fetch("api/bots/" + encodeURIComponent(this.botId) + "/kb/" + encodeURIComponent(k.id), {method: "DELETE", headers: STReg._headers()});
+            loadKb();
+          };
+          row.appendChild(rm);
+          kbBox.appendChild(row);
+        });
+      }).catch(() => { kbBox.innerHTML = '<div class="help-t">دریافت دانش ناموفق بود.</div>'; });
+    };
+    loadKb();
+    body.querySelector(".ag-add").onclick = async () => {
+      const title = body.querySelector(".ag-ktitle").value.trim();
+      const text = body.querySelector(".ag-ktext").value.trim();
+      if(text.length < 4){ this.toast("متن دانش را بنویس", "err"); return; }
+      const r = await fetch("api/bots/" + encodeURIComponent(this.botId) + "/kb", {method: "POST", headers: STReg._headers(), body: JSON.stringify({title, text})});
+      if(r.ok){ body.querySelector(".ag-ktitle").value = ""; body.querySelector(".ag-ktext").value = ""; loadKb(); this.toast("به دانش اضافه شد", "ok"); }
+      else { const d = await r.json().catch(() => ({})); this.toast(d.error || "افزودن ناموفق بود", "err"); }
+    };
+    body.querySelector(".ag-test").onclick = async () => {
+      const q = body.querySelector(".ag-q").value.trim();
+      if(!q){ this.toast("سؤال را بنویس", "err"); return; }
+      const out = body.querySelector(".ag-out");
+      out.innerHTML = "…";
+      try{
+        const r = await fetch("api/bots/" + encodeURIComponent(this.botId) + "/agent/test", {method: "POST", headers: STReg._headers(), body: JSON.stringify({text: q, node: this._agn})});
+        const d = await r.json();
+        if(!r.ok) throw new Error(d.error || "ناموفق");
+        out.innerHTML = "<b>جواب عامل:</b> " + STForms.esc(d.reply || "") +
+          (d.used && d.used.length ? '<div class="help-t">استفاده کرد: ' + d.used.map(u => STForms.esc(u.t)).join("، ") + "</div>" : "");
+      }catch(e){ out.innerHTML = '<span style="color:var(--err)">' + STForms.esc(e.message) + "</span>"; }
+    };
+    const save = document.createElement("button");
+    save.className = "btn btn-primary";
+    save.textContent = "ذخیرهٔ شخصیت";
+    save.onclick = () => {
+      const n = STModel.node(this._agn);
+      if(!n) return;
+      const p = body.querySelector(".ag-prompt").value.trim();
+      if(!p){ this.toast("دستور عامل را بنویس", "err"); return; }
+      STModel.setSetting(this._agn, "ai_prompt", p);
+      this.closeModal();
+      this.toast("شخصیت عامل ذخیره شد", "ok");
+    };
+    this.modal("عامل هوشمند", body, [save]);
+  },
+
+  /* ═══════════ کدهای تخفیف (منتقل از استودیو قدیمی — discSheet) ═══════════ */
+  showDiscounts(){
+    const body = document.createElement("div");
+    body.innerHTML = '<div class="help-t" style="margin:0 0 10px">کارت «کد تخفیف» این کدها را بررسی می‌کند؛ هر کد درصدی/مبلغی با سقف مصرف و انقضا.</div><div class="dc-list"></div>' +
+      '<div class="ins-sec"><h4>کد جدید</h4>' +
+      '<div class="fld"><label>کد (انگلیسی)</label><input class="dc-code" type="text" dir="ltr" maxlength="24" placeholder="WELCOME"></div>' +
+      '<div class="fld"><label>نوع</label><select class="dc-kind"><option value="pct">درصدی (٪)</option><option value="amt">مبلغی (تومان)</option></select></div>' +
+      '<div class="fld"><label>مقدار (مثل 10 یا 50000)</label><input class="dc-value" type="text" dir="ltr"></div>' +
+      '<div class="fld"><label>سقف مصرف (خالی = بی‌نهایت)</label><input class="dc-max" type="text" dir="ltr"></div>' +
+      '<div class="fld"><label>اعتبار (روز؛ خالی = همیشه)</label><input class="dc-days" type="text" dir="ltr"></div></div>';
+    const list = body.querySelector(".dc-list");
+    const load = () => {
+      if(!this.live || !this.botId){ list.innerHTML = '<div class="help-t">کدها فقط در حالت زنده در دسترس‌اند.</div>'; return; }
+      fetch("api/bots/" + encodeURIComponent(this.botId) + "/dcodes", {headers: STReg._headers()}).then(r => r.json()).then(d => {
+        const items = (d && d.items) || [];
+        list.innerHTML = items.length ? "" : '<div class="help-t">هنوز کدی نیست؛ اولین کد را بساز.</div>';
+        items.forEach(c => {
+          const row = document.createElement("div");
+          row.className = "li";
+          row.style.cssText = "display:flex;gap:8px;align-items:center;padding:8px 10px;border:1px solid var(--line);border-radius:8px;margin-bottom:6px;background:var(--bg2)";
+          row.innerHTML = "<b dir=ltr>" + STForms.esc(c.code) + "</b><span style='flex:1;font-size:11px;color:var(--tx3)'>" + (c.kind === "amt" ? c.value + " تومان" : c.value + "٪") + " · " + c.used + (c.max ? "/" + c.max : "") + " بار" + (c.dead ? " · منقضی" : "") + "</span>";
+          const rm = document.createElement("button");
+          rm.className = "rm"; rm.innerHTML = STForms.ic("trash", 12);
+          rm.onclick = async () => {
+            await fetch("api/bots/" + encodeURIComponent(this.botId) + "/dcodes/" + encodeURIComponent(c.code), {method: "DELETE", headers: STReg._headers()});
+            load();
+          };
+          row.appendChild(rm);
+          list.appendChild(row);
+        });
+      }).catch(() => { list.innerHTML = '<div class="help-t">دریافت ناموفق بود.</div>'; });
+    };
+    load();
+    const mk = document.createElement("button");
+    mk.className = "btn btn-primary";
+    mk.textContent = "ساخت کد";
+    mk.onclick = async () => {
+      const code = body.querySelector(".dc-code").value.trim();
+      const value = body.querySelector(".dc-value").value.trim();
+      if(!code || !value){ this.toast("کد و مقدار را بنویس", "err"); return; }
+      const r = await fetch("api/bots/" + encodeURIComponent(this.botId) + "/dcodes", {method: "POST", headers: STReg._headers(),
+        body: JSON.stringify({code, kind: body.querySelector(".dc-kind").value, value, max: body.querySelector(".dc-max").value.trim(), days: body.querySelector(".dc-days").value.trim()})});
+      if(r.ok){ this.toast("کد ساخته شد", "ok"); load(); body.querySelector(".dc-code").value = ""; body.querySelector(".dc-value").value = ""; }
+      else { const d = await r.json().catch(() => ({})); this.toast(d.error || "ساخت کد ناموفق بود", "err"); }
+    };
+    this.modal("کدهای تخفیف", body, [mk]);
+  },
+
+  /* ═══════════ پیام همگانی (منتقل از استودیو قدیمی — bcSheet) ═══════════ */
+  showBroadcast(){
+    if(!this.live || !this.botId){ this.toast("پیام همگانی فقط در حالت زنده در دسترس است", "err"); return; }
+    const body = document.createElement("div");
+    body.innerHTML =
+      '<div class="fld"><label>متن پیام (HTML مجاز: b/i/u/s/code/a)</label><textarea class="bc-text" rows="4"></textarea></div>' +
+      '<div class="fld"><label>رسانه از کتابخانه (اختیاری)</label><div style="display:flex;gap:6px;align-items:center"><input class="bc-media" type="text" dir="ltr" placeholder="شناسهٔ رسانه"><button class="btn btn-sm bc-pick">از کتابخانه</button></div></div>' +
+      '<div class="help-t">به همهٔ کاربرانی که ربات را استارت کرده‌اند فرستاده می‌شود؛ ارسال ایمن با مکث انجام می‌شود.</div>';
+    body.querySelector(".bc-pick").onclick = () => STForms.mediaModal(id => { body.querySelector(".bc-media").value = id; });
+    const send = document.createElement("button");
+    send.className = "btn btn-primary";
+    send.textContent = "ارسال همگانی";
+    send.onclick = async () => {
+      const text = body.querySelector(".bc-text").value.trim();
+      if(!text){ this.toast("متن پیام را بنویس", "err"); return; }
+      if(!confirm("به همهٔ کاربران فرستاده شود؟")) return;
+      send.disabled = true; send.textContent = "در حال ارسال…";
+      try{
+        const r = await fetch("api/bots/" + encodeURIComponent(this.botId) + "/broadcast", {method: "POST", headers: STReg._headers(),
+          body: JSON.stringify({text, media: body.querySelector(".bc-media").value.trim() || undefined, fmt: "html"})});
+        const d = await r.json().catch(() => ({}));
+        if(r.ok){ this.toast("پیام همگانی ارسال شد" + (d.sent != null ? " (" + d.sent + " کاربر)" : ""), "ok"); this.closeModal(); }
+        else this.toast(d.error || "ارسال ناموفق بود", "err");
+      }catch(_){ this.toast("خطای شبکه در ارسال", "err"); }
+      send.disabled = false; send.textContent = "ارسال همگانی";
+    };
+    this.modal("پیام همگانی", body, [send]);
+  },
+
+  /* ═══════════ رکوردهای جداول (منتقل از استودیو قدیمی — listsSheet) ═══════════ */
+  showTables(){
+    if(!this.live || !this.botId){ this.toast("رکوردها فقط در حالت زنده در دسترس‌اند", "err"); return; }
+    const body = document.createElement("div");
+    body.innerHTML = '<div class="tb-list"><div class="cs-empty">در حال دریافت…</div></div><div class="tb-grid"></div>';
+    const listEl = body.querySelector(".tb-list");
+    const gridEl = body.querySelector(".tb-grid");
+    const load = () => {
+      fetch("api/bots/" + encodeURIComponent(this.botId) + "/tables", {headers: STReg._headers()}).then(r => r.json()).then(d => {
+        const items = (d && d.items) || [];
+        const local = (STModel.doc.data.tables || []).map(t => t.name);
+        const all = [...new Set([...items.map(x => x.t), ...local])];
+        listEl.innerHTML = all.length ? "" : '<div class="help-t">جدولی نیست؛ در «متغیرها و جداول» بساز یا از ربات ثبت کن.</div>';
+        all.forEach(t => {
+          const meta = items.find(x => x.t === t);
+          const row = document.createElement("button");
+          row.className = "btn btn-sm";
+          row.style.cssText = "margin:0 0 0 6px";
+          row.innerHTML = STForms.ic("table", 12) + STForms.esc(t) + (meta ? " <small>(" + meta.rows + ")</small>" : " <small>(اعلان‌شده)</small>");
+          row.onclick = () => this.showTableRows(t);
+          listEl.appendChild(row);
+        });
+      }).catch(() => { listEl.innerHTML = '<div class="help-t">دریافت ناموفق بود.</div>'; });
+    };
+    load();
+    this.modal("جداول و رکوردهای داده", body);
+  },
+
+  showTableRows(t){
+    if(!this.live || !this.botId) return;
+    const body = document.createElement("div");
+    body.innerHTML = '<div class="cs-empty">در حال دریافت…</div>';
+    this.modal("جدول «" + t + "»", body);
+    fetch("api/bots/" + encodeURIComponent(this.botId) + "/tables/" + encodeURIComponent(t), {headers: STReg._headers()}).then(r => r.json()).then(d => {
+      const fields = (d && d.fields) || [];
+      const rows = (d && d.rows) || [];
+      body.innerHTML = "";
+      if(!fields.length){ body.innerHTML = '<div class="cs-empty">این جدول ستونی ندارد؛ ستون‌ها هنگام اولین ثبت ساخته می‌شوند.</div>'; return; }
+      const tbl = document.createElement("table");
+      tbl.className = "vars-t tb-rows";
+      tbl.innerHTML = "<tr>" + fields.map(f => "<th>" + STForms.esc(f) + "</th>").join("") + "</tr>" +
+        rows.slice(0, 100).map(r => "<tr>" + fields.map((f, i) => "<td>" + STForms.esc(r[i] != null ? r[i] : "") + "</td>").join("") + "</tr>").join("") +
+        (rows.length ? "" : "<tr><td colspan='" + fields.length + "' style='color:var(--tx3)'>هنوز ردیفی نیست.</td></tr>");
+      body.appendChild(tbl);
+      if(rows.length > 100) body.appendChild(Object.assign(document.createElement("div"), {className: "help-t", textContent: "۱۰۰ ردیف اول نمایش داده می‌شود (کل: " + rows.length + ")."}));
+    }).catch(() => { body.innerHTML = '<div class="cs-empty">دریافت ناموفق بود.</div>'; });
+  },
+
+  /* ═══════════ کتابخانهٔ رسانه ═══════════ */
+  showMediaLibrary(){
+    if(!this.live){ this.toast("کتابخانهٔ رسانه فقط در حالت زنده در دسترس است", "err"); return; }
+    STForms.mediaModal(() => {});
+  },
+
+  /* ═══════════ نسخه‌ها (v1 + v2 + تاریخچهٔ سند) — ادغام کامل ═══════════ */
+  async showVersions(){
+    const body = document.createElement("div");
+    body.innerHTML = '<div class="cs-empty">در حال دریافت…</div>';
+    this.modal("نسخه‌ها و بازگشت", body);
+    const live = this.live && this.botId;
+    if(!live){
+      body.innerHTML = '<div class="cs-empty">در حالت نمونه‌اولیه نسخه‌ای روی سرور نیست؛ از «خروجی گرفتن» پشتیبان بگیر.</div>';
+      return;
+    }
+    const [rel, hist, vers] = await Promise.all([
+      fetch("api/v2/bots/" + encodeURIComponent(this.botId) + "/releases", {headers: STReg._headers()}).then(r => r.json()).catch(() => ({})),
+      fetch("api/v2/bots/" + encodeURIComponent(this.botId) + "/pdm/history", {headers: STReg._headers()}).then(r => r.json()).catch(() => ({})),
+      fetch("api/bots/" + encodeURIComponent(this.botId) + "/versions", {headers: STReg._headers()}).then(r => r.json()).catch(() => ({})),
+    ]);
+    body.innerHTML = "";
+    const sec = (title) => { const h = document.createElement("div"); h.className = "ins-sec"; h.innerHTML = "<h4>" + title + "</h4>"; body.appendChild(h); return h; };
+
+    /* v2: انتشار */
+    const s1 = sec("انتشار روی موتور جریان (نسخهٔ ۲)");
+    const rels = (rel && rel.releases) || [];
+    s1.innerHTML += rels.length ? "" : '<div class="help-t">هنوز نسخه‌ای منتشر نشده.</div>';
+    rels.slice().reverse().forEach(x => {
+      const row = document.createElement("div");
+      row.className = "li";
+      row.style.cssText = "display:flex;gap:8px;align-items:center;padding:8px 10px;border:1px solid var(--line);border-radius:8px;margin-bottom:6px;background:var(--bg2)";
+      const st = {published: "منتشرشده", blocked: "مسدود", failed: "ناموفق", rolled_back: "بازگشته"}[x.status] || x.status;
+      row.innerHTML = "<b>v" + x.version + "</b><span style='flex:1;font-size:11px;color:var(--tx2)'>" + st + (x.note ? " · " + STForms.esc(x.note) : "") + " · " + new Date((x.created_at || 0) * 1000).toLocaleString("fa-IR") + "</span>" + (x.active ? '<span class="chip on">فعال</span>' : "");
+      s1.appendChild(row);
+    });
+    const back = document.createElement("button");
+    back.className = "btn btn-sm btn-danger";
+    back.textContent = "بازگشت به نسخهٔ فعال قبلی";
+    back.onclick = async () => {
+      const r = await fetch("api/v2/bots/" + encodeURIComponent(this.botId) + "/rollback", {method: "POST", headers: STReg._headers(), body: JSON.stringify({reason: "بازگشت از استودیو"})});
+      const d = await r.json().catch(() => ({}));
+      if(d.ok){
+        this.toast("به v" + d.to + " برگشتیم", "ok"); this.closeModal();
+        const doc = await this.loadFromServer(this.botId);
+        if(doc){ this._finishLoad(doc); }
+      } else this.toast((d && d.error) || "بازگشت ممکن نشد", "err");
+    };
+    s1.appendChild(back);
+
+    /* سند: تاریخچهٔ ویرایش */
+    const s2 = sec("تاریخچهٔ ویرایش سند (بازگشتِ آخرین تغییر)");
+    const hs = (hist && hist.items) || [];
+    s2.innerHTML += hs.length ? "" : '<div class="help-t">تغییری آرشیو نشده؛ بعد از اولین ذخیره دیده می‌شود.</div>';
+    hs.forEach(h => {
+      const row = document.createElement("div");
+      row.className = "li";
+      row.style.cssText = "display:flex;gap:8px;align-items:center;padding:8px 10px;border:1px solid var(--line);border-radius:8px;margin-bottom:6px;background:var(--bg2)";
+      row.innerHTML = "<b>#" + (h.i != null ? h.i : "") + "</b><span style='flex:1;font-size:11px;color:var(--tx2)'>" + (h.at ? new Date(h.at * 1000).toLocaleString("fa-IR") : "") + (h.by ? " · " + STForms.esc(h.by) : "") + (h.label ? " · " + STForms.esc(h.label) : "") + "</span>";
+      s2.appendChild(row);
+    });
+    if(hs.length){
+      const undo = document.createElement("button");
+      undo.className = "btn btn-sm";
+      undo.innerHTML = STForms.ic("undo", 12) + "بازگشت آخرین تغییر ذخیره‌شده";
+      undo.onclick = async () => {
+        try{
+          const r = await fetch("api/v2/bots/" + encodeURIComponent(this.botId) + "/pdm/restore", {method: "POST", headers: STReg._headers()});
+          const d = await r.json().catch(() => ({}));
+          if(!r.ok){ this.toast(d.error || "بازگشت ناموفق بود", "err"); return; }
+          const doc = await this.loadFromServer(this.botId);
+          if(doc){ this._finishLoad(doc); }
+          this.toast("به نسخهٔ قبلی برگشت شد", "ok"); this.closeModal();
+        }catch(_){ this.toast("خطای شبکه در بازگشت", "err"); }
+      };
+      s2.appendChild(undo);
+    }
+
+    /* v1: نسخه‌های کانفیگ قدیمی */
+    const s3 = sec("نسخه‌های کانفیگ قدیمی (موتور ۱)");
+    const vs = (vers && vers.items) || [];
+    s3.innerHTML += vs.length ? "" : '<div class="help-t">نسخهٔ قدیمی‌تری ثبت نشده.</div>';
+    vs.forEach(v => {
+      const row = document.createElement("div");
+      row.className = "li";
+      row.style.cssText = "display:flex;gap:8px;align-items:center;padding:8px 10px;border:1px solid var(--line);border-radius:8px;margin-bottom:6px;background:var(--bg2)";
+      row.innerHTML = "<b>نسخهٔ " + (v.i) + "</b><span style='flex:1;font-size:11px;color:var(--tx3)'>" + ((v.lines || []).slice(0, 2).map(l => STForms.esc(l)).join("<br>") || "بدون تغییر مهم") + "</span>";
+      s3.appendChild(row);
+    });
+    if(vs.length){
+      const undo1 = document.createElement("button");
+      undo1.className = "btn btn-sm btn-danger";
+      undo1.innerHTML = STForms.ic("undo", 12) + "بازگشت کانفیگ به نسخهٔ قبل (موتور ۱)";
+      undo1.onclick = async () => {
+        if(!confirm("کانفیگ قدیمی (نسخهٔ ۱) به حالت قبل برگردد؟ سند جریان (نسخهٔ ۲) دست‌نخورده می‌ماند.")) return;
+        const r = await fetch("api/bots/" + encodeURIComponent(this.botId) + "/undo", {method: "POST", headers: STReg._headers()});
+        const d = await r.json().catch(() => ({}));
+        if(r.ok){ this.toast("کانفیگ قدیمی برگشت", "ok"); this.showVersions(); }
+        else this.toast(d.error || "بازگشت ناموفق بود", "err");
+      };
+      s3.appendChild(undo1);
     }
   },
 
@@ -534,7 +1193,8 @@ const STApp = {
     const cs = this.consoleEl;
     cs.innerHTML =
       '<div class="cs-hd" role="button" tabindex="0" aria-label="باز/بسته کردن بخش پایین">' +
-        "<h3>پایین‌سند</h3>" +
+        '<h3>وضعیت پروژه و دیباگر</h3>' +
+        '<span class="cs-status" id="csStatus"></span>' +
         '<div class="cs-tabs">' +
           '<button data-tab="issues" aria-pressed="true">خطاها</button>' +
           '<button data-tab="test" aria-pressed="false">اجرای آزمایشی</button>' +
@@ -545,11 +1205,27 @@ const STApp = {
       '</div><div class="cs-body" hidden></div>';
     this.csBody = cs.querySelector(".cs-body");
     this.csCount = cs.querySelector(".cs-count");
+    this.csStatus = cs.querySelector("#csStatus");
     this.csTab = "issues";
     this.csOpen = false;
     cs.querySelector(".cs-hd").onclick = () => this.toggleConsole();
     cs.querySelectorAll(".cs-tabs button").forEach(b => b.onclick = e => { e.stopPropagation(); this.openConsole(b.dataset.tab); });
     this.renderConsoleTab();
+    this.updateStatusLine();
+  },
+  /* نوار وضعیت پروژه (مأموریت: پایین = وضعیت پروژه و دیباگر) */
+  updateStatusLine(){
+    if(!this.csStatus || !STModel.doc) return;
+    const issues = STModel.issues();
+    const errs = issues.filter(i => i.sev === "error").length;
+    const nNodes = Object.keys(STModel.nodes).length;
+    const nWf = STModel.doc.workflows.length;
+    const engine = this.live && this.botId ? "موتور واقعی" : "نمونهٔ اولیه";
+    this.csStatus.innerHTML =
+      '<span class="st-chip"' + (errs ? ' data-s="err"' : "") + ">" + (errs ? errs + " خطا" : "بدون خطا") + "</span>" +
+      '<span class="st-chip">' + nNodes + " کارت · " + nWf + " جریان</span>" +
+      '<span class="st-chip"' + (engine === "موتور واقعی" ? ' data-s="ok"' : "") + ">" + engine + "</span>" +
+      '<span class="st-chip"' + (this._saveErr ? ' data-s="err"' : this._dirty ? "" : ' data-s="ok"') + ">" + (this._saveErr ? "خطای ذخیره" : this._dirty ? "در حال ذخیره…" : "ذخیره‌شده") + "</span>";
   },
   toggleConsole(){
     this.csOpen = !this.csOpen;
@@ -582,7 +1258,16 @@ const STApp = {
         it.innerHTML = '<span class="i-i">' + STForms.ic(i.sev === "error" ? "alert" : "info", 11) + "</span>" +
           '<span class="i-b"><b>' + STForms.esc(i.msg) + (i.node ? '<span class="goto">نمایش نود ←</span>' : "") + '</b><span>' + STForms.esc(i.code) + (i.node ? " · " + STForms.esc(i.node) : "") + "</span></span>";
         const g = it.querySelector(".goto");
-        if(g) g.onclick = () => { this.select([i.node]); if(this.mode === "simple") this.openInspector(); else STCanvas.fit(); };
+        if(g) g.onclick = () => { this.select([i.node]); if(this.mode === "simple") this.openInspector(); else { STCanvas.select([i.node]); STCanvas.focusNode(i.node); } };
+        /* رفع یک‌ضربه‌ای برای مشکلات شناخته‌شده (منتقل از «مشکل‌ها»ی استودیو قدیمی) */
+        const fix = this._quickFix(i);
+        if(fix){
+          const fb = document.createElement("button");
+          fb.className = "btn btn-sm";
+          fb.textContent = fix.label;
+          fb.onclick = () => { fix.run(); this.renderAll(); };
+          it.appendChild(fb);
+        }
         b.appendChild(it);
       });
     } else if(this.csTab === "test"){
@@ -619,6 +1304,50 @@ const STApp = {
       });
     }
   },
+  /* ═══════════ رفع یک‌ضربه‌ای مشکلات دیباگر ═══════════ */
+  _quickFix(i){
+    const n = i.node ? STModel.node(i.node) : null;
+    if(!n && !["PROJ.START_MISSING", "PROJ.WF_ENTRY_MISSING", "NODE.VAR_READ_NEVER_SET"].includes(i.code)) return null;
+    switch(i.code){
+      case "NODE.DEAD_END": {
+        /* بن‌بست: دکمهٔ بازگشت به نقطهٔ شروع اضافه کن */
+        const rt = STModel.doc.bot.runtime;
+        const target = (rt.start && STModel.nodes[rt.start]) ? rt.start : (STModel.wf.entry || Object.keys(STModel.nodes)[0]);
+        if(!target) return null;
+        return {label: "افزودن دکمهٔ بازگشت", run: () => {
+          const btns = (n.outputs || []).filter(p => p.mode === "user");
+          const r = btns.length ? Math.max(...btns.map(p => +(/^btn_(\d+)/.exec(p.id) || [0, 0])[1])) + 1 : 0;
+          STModel.addPort(n.id, {id: "btn_" + r + "_0", mode: "user", kind: "goto", label: "منوی اصلی", target, ops: []});
+          this.toast("دکمهٔ «منوی اصلی» اضافه شد", "ok");
+        }};
+      }
+      case "NODE.PORT_NO_TARGET": {
+        /* دکمهٔ بدون مقصد: حذف دکمه */
+        const pid = this._portOfIssue(n, i);
+        if(!pid) return null;
+        return {label: "حذف این دکمه", run: () => { STModel.removePort(n.id, pid); this.toast("دکمهٔ بی‌مقصد حذف شد", "ok"); }};
+      }
+      case "PROJ.START_MISSING":
+        return {label: "تعیین نقطهٔ شروع", run: () => this.showEvents("start")};
+      case "PROJ.WF_ENTRY_MISSING":
+        return {label: "تعیین نقطهٔ ورود", run: () => {
+          const wf = STModel.wf;
+          const first = Object.keys(wf.nodes || {})[0];
+          if(first){ wf.entry = first; STModel.touch(); this.toast("نقطهٔ ورود تعیین شد", "ok"); }
+        }};
+      case "NODE.VAR_READ_NEVER_SET":
+        return {label: "اعلام متغیر", run: () => this.showData()};
+      default: return null;
+    }
+  },
+  _portOfIssue(n, i){
+    /* یافتن پورت بی‌مقصد از متن پیام — بازگشت id پورت */
+    const m = /«(.+?)»/.exec(i.msg || "");
+    const label = m ? m[1] : "";
+    const p = (n.outputs || []).find(x => x.mode === "user" && (x.label === label || !x.target));
+    return p ? p.id : null;
+  },
+
   async showRunDetail(runId){
     if(!runId) return;
     try{
@@ -1044,10 +1773,12 @@ const STApp = {
   renderAll(){
     if(this.mode === "simple") this.renderSimple();
     else STCanvas.render();
+    this.renderWorkflowBar();
     this.applyBpMarks();
     if(this.sel.length && !STModel.node(this.sel[0])){ this.sel = []; }
     this.renderInspector();
     this.renderConsoleTab();
+    this.updateStatusLine();
     this.refreshTop();
   },
 
@@ -1060,13 +1791,15 @@ const STApp = {
   readDraft(){
     try{
       const d = JSON.parse(localStorage.getItem("azadi.studio2.draft") || "null");
-      if(d && d.doc && d.doc.workflows) return d.doc;
+      if(d && d.doc && d.doc.workflows){ this._draftBot = d.botId || null; return d.doc; }
     }catch(_){}
     return null;
   },
   async saveNow(){
     if(!STModel.doc) return;
     this._dirty = false;
+    /* اعلام متغیرهای نوشتنی (قرارداد v1: با مقدار خالی) تا سند PDM معتبر بماند */
+    try{ STModel.declareWriteVars(); }catch(_){}
     /* پیش‌نویس محلی همیشه */
     try{ localStorage.setItem("azadi.studio2.draft", JSON.stringify({doc: STModel.doc, ts: Date.now(), botId: this.botId})); }catch(_){}
     this._saveErr = false;
@@ -1317,7 +2050,7 @@ const STApp = {
     bd.className = "m-bd";
     if(typeof bodyEl === "string") bd.innerHTML = bodyEl; else bd.appendChild(bodyEl);
     m.appendChild(bd);
-    if(footEl){ const ft = document.createElement("div"); ft.className = "m-ft"; ft.appendChild(footEl); m.appendChild(ft); }
+    if(footEl){ const ft = document.createElement("div"); ft.className = "m-ft"; (Array.isArray(footEl) ? footEl : [footEl]).forEach(x => ft.appendChild(x)); m.appendChild(ft); }
     m.querySelector(".m-x").onclick = () => this.closeModal();
     document.body.appendChild(sc);
     document.body.appendChild(m);
@@ -1563,8 +2296,9 @@ const STApp = {
         addRow("دستور /" + cmd, nodeLabel(id), () => editBinding("command", cmd), () => { const c = STClone(rt.commands); delete c[cmd]; STModel.setRuntime({commands: c}); }));
       if(rt.fallback) addRow("پیام ناشناخته", nodeLabel(rt.fallback), () => editBinding("text"), () => STModel.setRuntime({fallback: null}));
       STModel.doc.events.forEach(b => addRow(
-        b.kind === "word" ? "ماشهٔ واژه‌ای" : b.kind,
-        b.kind === "word" ? "«" + (b.match.words || []).join("، ") + "» در گروه" + (b.reply ? " → " + b.reply.slice(0, 40) : "") : "",
+        b.kind === "word" ? "ماشهٔ واژه‌ای" : (b.kind === "webhook" ? "وب‌هوک بیرونی" : b.kind),
+        b.kind === "word" ? "«" + (b.match.words || []).join("، ") + "» در گروه" + (b.reply ? " → " + b.reply.slice(0, 40) : "")
+          : (b.kind === "webhook" ? "رویداد «" + (b.hook || "؟") + "» → " + ((STModel.doc.workflows.find(w => w.id === b.workflow) || {}).title || b.workflow) : ""),
         () => editBinding(b.kind, b),
         () => STModel.removeBinding(b.id)));
       if(!rt.start && !Object.keys(rt.commands).length && !rt.fallback && !STModel.doc.events.length)
@@ -1584,14 +2318,23 @@ const STApp = {
         html = '<div class="fld"><label>نام دستور (بدون /) <span class="req">*</span></label><input class="c-name" type="text" dir="ltr" value="' + STForms.esc(cmdName) + '" placeholder="help"></div>' +
           '<div class="fld"><label>نود مقصد <span class="req">*</span></label></div>';
       } else if(kind === "word"){
+        const ex = (b && b.extras) || {};
         html = '<div class="fld"><label>واژه‌ها (با کاما جدا کن؛ حداکثر ۱۰) <span class="req">*</span></label><input class="c-words" type="text" value="' + STForms.esc(b ? (b.match.words || []).join(", ") : "") + '" placeholder="رندوم, شانس"></div>' +
           '<div class="fld"><label>نوع تطبیق</label><select class="c-on"><option value="contains">شامل واژه</option><option value="exact">دقیقاً برابر</option><option value="starts">شروع با</option><option value="command">دستور گروهی</option></select></div>' +
           '<div class="fld"><label>پاسخ ربات در گروه (اختیاری)</label><textarea class="c-reply" rows="2">' + STForms.esc(b ? b.reply || "" : "{name} امتیاز گرفتی! مجموع: {points}") + "</textarea></div>" +
           '<div class="fld"><label>فاصلهٔ مجدد بین هر استفاده (ثانیه)</label><input class="c-cd" type="number" value="' + (b ? b.cooldown || 0 : 60) + '"></div>' +
           '<div class="fld"><label>عملیات هنگام ماشه</label><div class="c-ops"></div></div>' +
+          '<details class="adv-d"><summary>تنظیمات پیشرفتهٔ گروه</summary>' +
+          '<label class="switch"><input type="checkbox" class="c-to"' + (ex.to === "replied" ? " checked" : "") + '><span class="tr"></span>پاسخ فقط به پیام ریپلای‌شده</label>' +
+          '<div class="fld"><label>جدول برترین‌ها (متغیر؛ اختیاری)</label><input class="c-bvar" type="text" dir="ltr" value="' + STForms.esc((ex.board || {}).var || "") + '" placeholder="points"></div>' +
+          '<div class="fld"><label>حذف خودکار پیام ماشه پس از (ثانیه؛ خالی = بدون حذف)</label><input class="c-ttl" type="number" value="' + (ex.ttl || "") + '"></div>' +
+          '<label class="switch"><input type="checkbox" class="c-del"' + (ex.delete ? " checked" : "") + '><span class="tr"></span>پیام ماشه بلافاصله حذف شود</label>' +
+          '<div class="fld"><label>شرط اجرا (فقط وقتی…)</label><div class="c-when"></div></div></details>' +
           '<div class="help-t">ماشهٔ گروهی روی پیام‌های اعضای گروه کار می‌کند؛ ربات باید ادمین گروه باشد یا Group Privacy خاموش باشد.</div>';
       } else if(kind === "webhook"){
-        html = '<div class="help-t" style="margin-bottom:10px">وب‌هوک بیرونی در موتور نسخهٔ ۲ (فاز ۴B) به‌صورت Binding رسمی فعال می‌شود؛ فعلاً از تنظیمات اتصال‌های ربات فعلی استفاده می‌شود.</div>';
+        html = '<div class="fld"><label>نام رویداد <span class="req">*</span></label><input class="c-hook" type="text" dir="ltr" value="' + STForms.esc(b && b.hook || "") + '" placeholder="order.created"></div>' +
+          '<div class="fld"><label>جریان هدف</label><div class="c-wf"></div></div>' +
+          '<div class="help-t">سایت بیرونی با کلید امضاشدهٔ ربات رویداد را می‌فرستد؛ موتور نسخهٔ ۲ جریان مقصد را اجرا می‌کند (معادل Binding رسمی وب‌هوک).</div>';
       }
       box.innerHTML = html + (kind !== "word" && kind !== "webhook" ? "" : "");
       /* جایگاه انتخاب نود */
@@ -1605,6 +2348,17 @@ const STApp = {
         if(b){ box.querySelector(".c-on").value = b.match.on; }
         const opsBox = box.querySelector(".c-ops");
         opsBox.appendChild(STForms.opsEditor(b ? b.do : [], ops => { box._ops = ops; }, {app: this, toast: m => this.toast(m), pickOp: cb => this.pickOp(cb)}));
+        const whenBox = box.querySelector(".c-when");
+        if(whenBox) whenBox.appendChild(STForms.condEditor(b && b.filter, v => { box._when = v; }, 0));
+      }
+      if(kind === "webhook"){
+        const wfBox = box.querySelector(".c-wf");
+        const s = STForms.el("select");
+        STModel.doc.workflows.forEach(w => s.appendChild(STForms.el("option", null, STForms.esc(w.title))));
+        s.value = (b && b.workflow) || "wf_main";
+        s.onchange = () => { box._wf = s.value; };
+        box._wf = s.value;
+        wfBox.appendChild(s);
       }
       const foot = document.createElement("div");
       foot.style.display = "flex"; foot.style.gap = "8px";
@@ -1623,11 +2377,28 @@ const STApp = {
         } else if(kind === "word"){
           const words = box.querySelector(".c-words").value.split(/[,،]+/).map(x => x.trim()).filter(Boolean).slice(0, 10);
           if(!words.length){ this.toast("حداقل یک واژه لازم است", "err"); return; }
+          const ttlRaw = box.querySelector(".c-ttl").value;
+          const bvar = box.querySelector(".c-bvar").value.trim();
           const payload = {
             id: b ? b.id : "bd_" + Date.now().toString(36), kind: "word", event: "tg.message.text",
             match: {on: box.querySelector(".c-on").value, words},
             workflow: "wf_main", priority: 50, cooldown: Number(box.querySelector(".c-cd").value) || 0, enabled: true,
-            reply: box.querySelector(".c-reply").value, do: box._ops || [], filter: null, extras: {},
+            reply: box.querySelector(".c-reply").value, do: box._ops || [], filter: box._when || null,
+            extras: {
+              to: box.querySelector(".c-to").checked ? "replied" : null,
+              board: bvar ? {var: bvar, top: 10, label: "برترین‌ها"} : null,
+              ttl: ttlRaw ? Number(ttlRaw) : null,
+              delete: box.querySelector(".c-del").checked,
+            },
+          };
+          if(b) STModel.updateBinding(b.id, payload); else STModel.addBinding(payload);
+        } else if(kind === "webhook"){
+          const hook = box.querySelector(".c-hook").value.trim().toLowerCase().replace(/[^a-z0-9_.-]/g, "");
+          if(!hook){ this.toast("نام رویداد را بنویس", "err"); return; }
+          const payload = {
+            id: b ? b.id : "bd_" + Date.now().toString(36), kind: "webhook", event: "sys.webhook",
+            hook, workflow: box._wf || "wf_main", priority: 50, cooldown: 0, enabled: true,
+            match: null, reply: "", do: [], filter: null, extras: {},
           };
           if(b) STModel.updateBinding(b.id, payload); else STModel.addBinding(payload);
         }

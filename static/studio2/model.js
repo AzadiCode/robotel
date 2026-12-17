@@ -29,7 +29,7 @@ const STModel = {
       pdm: 2, id: "local_" + Date.now().toString(36),
       meta: {name: name || "ربات تازه", emoji: false, payments: true, source: "manual", created: Date.now(), updated: Date.now()},
       bot: {runtime: {start: null, fallback: null, commands: {}}, publish: {active: false, username: ""}},
-      settings: {join: null, desk: null},
+      settings: {join: null, desk: null, ref: null, mod: null, growth: null, agent: null},
       events: [],
       workflows: [{id: "wf_main", title: "جریان اصلی", entry: null, nodes: {}}],
       data: {vars: {}, globals: {}, tables: []},
@@ -37,7 +37,12 @@ const STModel = {
       version: {n: 1},
     };
   },
-  load(doc){ this.doc = doc; this.undoStack = []; this.redoStack = []; this.wfId = (doc.workflows[0] || {}).id || "wf_main"; this.emit("change", {full:true}); },
+  load(doc){ this.doc = doc; this.undoStack = []; this.redoStack = [];
+    if(!doc.settings) doc.settings = {};
+    for(const k of ["join","desk","ref","mod","growth","agent"]) if(!(k in doc.settings)) doc.settings[k] = null;
+    if(!Array.isArray(doc.workflows) || !doc.workflows.length) doc.workflows = [{id: "wf_main", title: "جریان اصلی", entry: null, nodes: {}}];
+    this.wfId = (doc.workflows[0] || {}).id || "wf_main";
+    this.emit("change", {full:true}); },
   get wf(){ return this.doc.workflows.find(w => w.id === this.wfId) || this.doc.workflows[0]; },
   get nodes(){ return this.wf ? this.wf.nodes : {}; },
   node(id){ return this.nodes[id] || null; },
@@ -59,12 +64,17 @@ const STModel = {
   undo(){
     const c = this.undoStack.pop();
     if(!c) return false;
-    c.undo(); this.redoStack.push(c); this.touch(); return true;
+    c.undo(); this.redoStack.push(c); this._wfSanity(); this.touch(); return true;
   },
   redo(){
     const c = this.redoStack.pop();
     if(!c) return false;
-    c.redo(); this.undoStack.push(c); this.touch(); return true;
+    c.redo(); this.undoStack.push(c); this._wfSanity(); this.touch(); return true;
+  },
+  /* اگر جریانِ جاری حذف شده باشد (واگردِ افزودن)، به جریان اصلی برگرد */
+  _wfSanity(){
+    if(this.doc && this.wfId !== "wf_main" && !this.doc.workflows.some(w => w.id === this.wfId))
+      this.wfId = "wf_main";
   },
   touch(){
     this.doc.meta.updated = Date.now();
@@ -316,6 +326,71 @@ const STModel = {
     });
   },
 
+  /* ── تنظیمات پروژه (join/desk/ref/mod/growth) — میراث v1 ── */
+  setSettings(patch){
+    const st = this.doc.settings, before = STClone(st);
+    this.push({
+      label: "ویرایش تنظیمات پروژه",
+      redo(){ Object.assign(st, STClone(patch)); },
+      undo(){ Object.assign(st, before); },
+    });
+  },
+
+  /* ── جریان‌ها (زیرجریان‌های قابل استفاده مجدد) ── */
+  switchWorkflow(wfId){
+    if(!this.doc.workflows.some(w => w.id === wfId) || this.wfId === wfId) return;
+    this.wfId = wfId;
+    this.emit("change", {wf: wfId});
+  },
+  addWorkflow(title){
+    const doc = this.doc;
+    let i = doc.workflows.length + 1;
+    while(doc.workflows.some(w => w.id === "wf_" + i)) i++;
+    const id = "wf_" + i;
+    const wf = {id, title: title || ("زیرجریان " + i), entry: null, nodes: {}};
+    this.push({
+      label: "افزودن جریان",
+      redo(){ doc.workflows.push(STClone(wf)); },
+      undo(){ doc.workflows = doc.workflows.filter(w => w.id !== id); },
+    });
+    this.wfId = id;
+    return id;
+  },
+  renameWorkflow(wfId, title){
+    const wf = this.doc.workflows.find(w => w.id === wfId); if(!wf) return;
+    const before = wf.title;
+    this.push({
+      label: "تغییر نام جریان",
+      redo(){ wf.title = title; },
+      undo(){ wf.title = before; },
+    });
+  },
+  removeWorkflow(wfId){
+    if(wfId === "wf_main") return false;
+    const doc = this.doc;
+    const idx = doc.workflows.findIndex(w => w.id === wfId); if(idx < 0) return false;
+    const before = STClone(doc.workflows[idx]);
+    const cleared = [];
+    this.push({
+      label: "حذف جریان",
+      redo(){
+        doc.workflows.splice(idx, 1);
+        /* پاک‌سازی ارجاع‌ها: فراخوانی‌های زیرجریان و Bindingهای این جریان */
+        doc.workflows.forEach(wf => Object.values(wf.nodes).forEach(n => {
+          if(n.type === "flow.call" && n.settings && n.settings.call === wfId){ n.settings.call = null; cleared.push({wf: wf.id, node: n.id}); }
+        }));
+        doc.events.forEach(b => { if(b.workflow === wfId) b.workflow = "wf_main"; });
+      },
+      undo(){
+        doc.workflows.splice(idx, 0, STClone(before));
+        cleared.forEach(c => { const wf = doc.workflows.find(w => w.id === c.wf); const n = wf && wf.nodes[c.node]; if(n) n.settings.call = wfId; });
+        cleared.length = 0;
+      },
+    });
+    if(this.wfId === wfId) this.wfId = "wf_main";
+    return true;
+  },
+
   /* جای‌گذاری گروهی (کپی/پیست) */
   pasteNodes(payload){
     const wf = this.wf, doc = this.doc, created = {};
@@ -393,6 +468,38 @@ const STModel = {
     (String(str || "").match(ST_PH_RE) || []).forEach(m => { out.add(m.slice(1, -1).split("|")[0]); });
     return [...out];
   },
+
+  /* اعلام خودکار متغیرهای نوشتنی — همان قرارداد v1 (مقدار خالی) برای سند PDM.
+     موتور نسخهٔ ۲ نوشتن در متغیر اعلان‌نشده را خطا می‌گیرد؛ استودیو هنگام ذخیره
+     write-varها را اعلام می‌کند تا سند معتبر بماند (رفع NODE.VAR_UNDECLARED). */
+  declareWriteVars(){
+    if(!this.doc) return [];
+    const vars = this.doc.data.vars || {};
+    const declared = new Set([...Object.keys(vars), ...Object.keys(this.doc.data.globals || {})]);
+    const writes = new Set();
+    const addVar = v => { v = String(v || "").trim(); if(v && ST_VAR_RE.test(v) && !STReg.builtins.includes(v)) writes.add(v); };
+    const varOps = new Set(["set","add","clear","random","pick","dice","calc","db_get","fetch","disc","sub_add"]);
+    const collectOps = ops => (ops || []).forEach(o => { if(o && varOps.has(o.op)) addVar(o.var); });
+    for(const wf of this.doc.workflows || []){
+      for(const n of Object.values(wf.nodes || {})){
+        const s = n.settings || {};
+        if(n.type === "flow.form") (s.fields || []).forEach(f => addVar(f.save));
+        if(n.type === "flow.ask") addVar(s.save);
+        if(n.type === "integ.call") addVar(s.var);
+        collectOps(n.on_entry);
+        (n.outputs || []).forEach(p => collectOps(p.ops));
+      }
+    }
+    (this.doc.events || []).forEach(b => collectOps(b.do));
+    const fresh = [...writes].filter(v => !declared.has(v));
+    if(fresh.length){
+      const nv = STClone(this.doc.data.vars || {});
+      fresh.forEach(v => { if(nv[v] === undefined) nv[v] = ""; });
+      this.doc.data.vars = nv;
+      this.touch();
+    }
+    return fresh;
+  },
 };
 
 /* ═══════════════ اعتبارسنجی (کدهای جدول ۹ فاز ۲) ═══════════════ */
@@ -403,6 +510,7 @@ const STValidate = {
     const issues = [];                       // همهٔ مشکل‌ها + status روی هر نود
     const nodes = wf.nodes;
     const declared = new Set([...Object.keys(doc.data.vars || {}), ...Object.keys(doc.data.globals || {}), ...STReg.builtins]);
+    const tableNames = new Set((doc.data.tables || []).map(t => t && t.name).filter(Boolean));
 
     for(const n of Object.values(nodes)){
       const T = STReg.type(n.type);
@@ -496,6 +604,13 @@ const STValidate = {
         }
         if(p.mode === "auto" && p.kind !== "body" && !p.when)
           add("NODE.SETTING_INVALID", "پورت خودکار بدون شرط", "warn");
+        /* اتصال ناقص — خروجی بدون مقصد (دیباگر) */
+        if(!to && (p.kind === "goto" || p.kind === "body"))
+          add("NODE.PORT_NO_TARGET", (p.mode === "user" ? "دکمهٔ «" + (p.label || "دکمه") + "» به هیچ بخشی وصل نیست" : (p.kind === "body" ? "بدنهٔ حلقه به هیچ بخشی وصل نیست" : "مسیر بدون مقصد")), "error");
+        if(!to && !String(p.target || "").trim() && ["url", "channel"].includes(p.kind))
+          add("NODE.PORT_NO_TARGET", (p.kind === "channel" ? "آیدی کانال دکمه تنظیم نشده است" : "لینک دکمه تنظیم نشده است"), "error");
+        if(p.kind === "pay" && p.pay && !p.pay.goto)
+          add("NODE.PORT_NO_TARGET", "پس از پرداخت موفق مسیری تعیین نشده؛ کاربر سرگردان می‌شود", "warn");
       });
       if((n.outputs || []).filter(p => p.mode === "auto" && p.kind !== "body").length > STReg.limits.route)
         add("NODE.LIMIT_EXCEEDED", "بیشتر از " + STReg.limits.route + " مسیر شرطی مجاز نیست", "error");
@@ -514,6 +629,24 @@ const STValidate = {
       /* تیکت بدون خروج */
       if(n.type === "flow.ask" && n.settings.ticket && !n.next)
         add("NODE.TICKET_NO_EXIT", "تیکت بدون مسیر ادامه؛ پاسخ کارکنان به بن‌بست می‌رسد", "warn");
+
+      /* تنظیمات API/داده — تشخیص زودهنگام (دیباگر) */
+      if(n.type === "integ.call" && n.settings.url && !/^https:\/\//.test(String(n.settings.url).trim()))
+        add("NODE.SETTING_INVALID", "نشانی درخواست وب باید با https:// شروع شود", "error");
+      if((n.settings.board && typeof n.settings.board === "object") && !String(n.settings.board.var || "").trim())
+        add("NODE.SETTING_INVALID", "جدول برترین‌ها متغیر ندارد؛ متغیر رتبه‌بندی را تعیین کن", "error");
+      if(n.settings.list && typeof n.settings.list === "object"){
+        if(!String(n.settings.list.table || "").trim())
+          add("NODE.SETTING_INVALID", "فهرست داده جدول ندارد؛ جدول را تعیین کن", "error");
+        else if(n.type === "ui.message" && !tableNames.has(String(n.settings.list.table)))
+          add("NODE.VAR_READ_NEVER_SET", "جدول «" + n.settings.list.table + "» در «متغیرها و جداول» اعلان نشده (ممکن است در سرور موجود باشد)", "warn");
+      }
+      if(n.type === "flow.form"){
+        (n.settings.fields || []).forEach(q => {
+          if(q.type === "select" && !(q.options || []).length)
+            add("NODE.SETTING_INVALID", "سؤال «" + (q.q || "") + "» از نوع انتخاب است ولی گزینه‌ای ندارد", "error");
+        });
+      }
 
       /* تعیین وضعیت نهایی */
       const errs = n.valid.issues.filter(i => i.sev === "error").length;
@@ -558,6 +691,41 @@ const STValidate = {
     if(Object.keys(nodes).length > (STReg.limits.nodes.free))
       issues.push({node:null, code:"NODE.LIMIT_EXCEEDED", msg:"تعداد نودها از سقف پلن فعلی (" + STReg.limits.nodes.free + ") گذشته است", sev:"error"});
 
+    /* ── ساختار پروژه (دیباگر) ── */
+    if(wfId === "wf_main"){
+      const startNode = (rt.start && nodes[rt.start]) ? rt.start : (wf.entry && nodes[wf.entry] ? wf.entry : null);
+      if(!Object.keys(nodes).length)
+        issues.push({node:null, code:"PROJ.EMPTY", msg:"جریان خالی است؛ حداقل یک کارت اضافه کن", sev:"warn"});
+      else if(!startNode)
+        issues.push({node:null, code:"PROJ.START_MISSING", msg:"نقطهٔ شروع تعیین نشده؛ در «رویدادها» نود پذیرش /start را انتخاب کن", sev:"error"});
+      Object.entries(rt.commands || {}).forEach(([cmd, id]) => {
+        if(!nodes[id]) issues.push({node:id, code:"PROJ.COMMAND_DANGLING", msg:"دستور /" + cmd + " به بخش ناموجود وصل است", sev:"error"});
+      });
+      if(rt.fallback && !nodes[rt.fallback])
+        issues.push({node:rt.fallback, code:"PROJ.COMMAND_DANGLING", msg:"مسیر «پیام ناشناخته» به بخش ناموجود وصل است", sev:"error"});
+      STModel.doc.events.forEach(b => {
+        if(b.workflow === "wf_main" || !b.workflow){ /* ok */ }
+        else if(!doc.workflows.some(w => w.id === b.workflow))
+          issues.push({node:null, code:"PROJ.BINDING_WF_MISSING", msg:"رویداد «" + (b.id) + "» به جریان ناموجود وصل است", sev:"error"});
+      });
+    }
+    if(!wf.entry || !nodes[wf.entry])
+      issues.push({node:null, code:"PROJ.WF_ENTRY_MISSING", msg:"جریان «" + (wf.title || wf.id) + "» نقطهٔ ورود ندارد (برای زیرجریان لازم است)", sev: wfId === "wf_main" ? "warn" : "error"});
+    /* فراخوانی زیرجریان بدون مقصد */
+    for(const n of Object.values(nodes)){
+      if(n.type === "flow.call"){
+        const target = n.settings && n.settings.call;
+        let bad = null;
+        if(!target) bad = {code:"NODE.SETTING_INVALID", msg:"جریان مقصد انتخاب نشده است", sev:"error"};
+        else if(!doc.workflows.some(w => w.id === target)) bad = {code:"NODE.DANGLING_TARGET", msg:"زیرجریان مقصد («" + target + "») وجود ندارد", sev:"error"};
+        if(bad){
+          n.valid.issues.push(bad);
+          issues.push(Object.assign({node: n.id, nodeTitle: n.title}, bad));
+          if(n.valid.status !== "error") n.valid.status = "error";
+        }
+      }
+    }
+
     return issues;
   },
 };
@@ -572,6 +740,9 @@ const STV1 = {
       const T = STReg.type(n.type);
       if(T && T.compat === "pdm2") blocked.push(n.title + " (" + T.title + ")");
     }
+    /* زیرجریان‌ها در v1 جایی ندارند — حذف بی‌صدا ممنون */
+    const subflows = (doc.workflows || []).filter(w => w.id !== "wf_main" && Object.keys(w.nodes || {}).length);
+    if(subflows.length) blocked.push("جریان‌های «" + subflows.map(w => w.title || w.id).join("، ") + "» (زیرجریان)");
     if(blocked.length)
       throw new Error("این نودها در موتور نسخهٔ فعلی قابل ذخیره نیستند: " + blocked.join("، ") + " — آن‌ها را حذف کن یا در محیط نمونه‌اولیه بمان.");
     const nodes = {};
@@ -601,7 +772,28 @@ const STV1 = {
     if(!cfg.fallback) delete cfg.fallback;
     const trigs = doc.events.filter(b => b.kind === "word").map(b => this.bindingToV1Trigger(b));
     if(trigs.length) cfg.group = {triggers: trigs};
+    /* تنظیمات پروژه — میراث v1 (join/desk/ref/mod/growth) */
+    this.settingsToV1(doc, cfg);
     return cfg;
+  },
+
+  /* سوارکردن تنظیمات سند روی کانفیگ v1 — فقط کلیدهایی که کاربر در استودیو ویرایش کرده */
+  settingsToV1(doc, cfg){
+    const st = doc.settings || {};
+    if(st.join && Array.isArray(st.join.channels) && st.join.channels.filter(Boolean).length)
+      cfg.join = {channels: st.join.channels.filter(Boolean), text: st.join.text || ""};
+    if(st.desk && (st.desk.staff || []).length){
+      const d = {staff: st.desk.staff.map(Number).filter(x => x > 0)};
+      if(st.desk.closed) d.closed = st.desk.closed;
+      if(st.desk.reply_btn) d.reply_btn = st.desk.reply_btn;
+      if(Object.keys(d).length) cfg.desk = d;
+    }
+    if(st.ref && st.ref.var){
+      cfg.on_ref = [{op: "add", var: st.ref.var, value: String(st.ref.amount != null ? st.ref.amount : 1)}];
+      if(st.ref.text) cfg.ref_text = st.ref.text;
+    }
+    if(st.mod && st.mod.on !== false) cfg.mod = STClone(st.mod.raw || st.mod);
+    if(st.growth && st.growth.on) cfg.growth = STClone(st.growth.raw || st.growth);
   },
 
   /* ═══════════ ادغام حفظ‌کار با کانفیگ v1 موجود (رفع حذف بی‌صدا) ═══════════
@@ -659,6 +851,7 @@ const STV1 = {
       if(s.ticket){ out.ticket = true; if(s.tag) out.tag = s.tag; }
     } else if(n.type === "ai.chat"){
       out.ai = {prompt: s.ai_prompt || "", daily: s.ai_daily || 15, memory: s.ai_memory === undefined ? 3 : s.ai_memory};
+      if(Array.isArray(s.ai_tools) && s.ai_tools.length) out.ai.tools = s.ai_tools.slice(0, 3);
     } else if(n.type === "game.launch"){
       out.do = (n.on_entry && n.on_entry.length ? STClone(n.on_entry) : []).concat([{op: "game_play", game: s.game}]);
     } else if(n.type === "gate.join"){
@@ -742,6 +935,12 @@ const STV1 = {
     doc.meta.source = "import";
     doc.data.vars = STClone(cfg.vars || {});
     doc.data.globals = STClone(cfg.globals || {});
+    /* تنظیمات فقط-v1 → بخش تنظیمات سند (ادیتور استودیو) */
+    if(cfg.join) doc.settings.join = {channels: STClone(cfg.join.channels || []), text: cfg.join.text || ""};
+    if(cfg.desk) doc.settings.desk = STClone(cfg.desk);
+    if(cfg.on_ref && cfg.on_ref[0]) doc.settings.ref = {var: cfg.on_ref[0].var || "", amount: cfg.on_ref[0].value != null ? String(cfg.on_ref[0].value) : "1", text: cfg.ref_text || ""};
+    if(cfg.mod) doc.settings.mod = {on: true, raw: STClone(cfg.mod)};
+    if(cfg.growth) doc.settings.growth = {on: true, raw: STClone(cfg.growth)};
     const nodes = {};
     for(const [id, n] of Object.entries(cfg.nodes || {})){
       const type = this.guessType(n);
@@ -816,6 +1015,7 @@ const STV1 = {
       s.ai_prompt = (n.ai && n.ai.prompt) || "";
       s.ai_daily = (n.ai && n.ai.daily) || 15;
       s.ai_memory = (n.ai && n.ai.memory === undefined) ? 3 : (n.ai && n.ai.memory);
+      if(n.ai && Array.isArray(n.ai.tools) && n.ai.tools.length) s.ai_tools = n.ai.tools.slice(0, 3);
     }
     if(type === "game.launch"){
       const g = (n.do || []).find(o => o.op === "game_play");

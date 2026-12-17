@@ -254,6 +254,51 @@ const STForms = {
         s.value = v || "";
         s.onchange = () => STModel.setSetting(node.id, f.k, s.value || null);
         ctl.appendChild(s);
+        if(STModel.doc.workflows.length < 2){
+          const h = this.el("div", "help-t", "هنوز زیرجریانی نداری؛ از نوار «جریان‌ها» بالای بوم یکی بساز تا اینجا انتخاب شود.");
+          ctl.appendChild(h);
+        }
+        break;
+      }
+      case "tables": {
+        /* فهرست سفید جداول برای ابزارهای عامل هوشمند */
+        const cur = Array.isArray(v) ? v.slice() : [];
+        const box = this.el("div", "tbl-chips");
+        const redraw = () => {
+          box.innerHTML = "";
+          const tables = (STModel.doc.data.tables || []).map(t => t.name);
+          if(!tables.length){ box.appendChild(this.el("div", "help-t", "جدولی در سند نیست؛ در «متغیرها و جداول» بساز. جدول‌های موجود در سرور را هم می‌توانی دستی تایپ کنی.")); }
+          tables.forEach(t => {
+            const on = cur.includes(t);
+            const chip = this.el("button", "chip" + (on ? " on" : ""), this.esc(t));
+            chip.type = "button";
+            chip.onclick = () => {
+              const i = cur.indexOf(t);
+              if(i >= 0) cur.splice(i, 1);
+              else if(cur.length < (f.max || 3)){ cur.push(t); }
+              else { ctx.toast("حداکثر " + (f.max || 3) + " جدول مجاز است", "err"); return; }
+              STModel.setSetting(node.id, f.k, cur.slice());
+              redraw();
+            };
+            box.appendChild(chip);
+          });
+        };
+        redraw();
+        ctl.appendChild(box);
+        break;
+      }
+      case "media": {
+        const row = this.el("div");
+        row.style.cssText = "display:flex;gap:6px;align-items:center";
+        const i = this.el("input");
+        i.type = "text"; i.dir = "ltr"; i.value = v === undefined || v === null ? "" : v;
+        i.placeholder = "شناسهٔ رسانه از کتابخانه";
+        i.oninput = () => set(i.value);
+        const pick = this.el("button", "btn btn-sm", this.ic("image", 12) + " از کتابخانه");
+        pick.type = "button";
+        pick.onclick = () => this.mediaModal(id => { i.value = id; STModel.setSetting(node.id, f.k, id); });
+        row.appendChild(i); row.appendChild(pick);
+        ctl.appendChild(row);
         break;
       }
       default: { /* text / url / var */
@@ -631,6 +676,80 @@ const STForms = {
     };
     render(cond);
     return box;
+  },
+
+  /* ─────────── انتخاب رسانه از کتابخانه (/api/media) ─────────── */
+  mediaModal(onPick){
+    const esc = this.esc.bind(this);
+    const close = () => { [sc, m].forEach(x => x.remove()); };
+    const sc = document.createElement("div");
+    sc.className = "st-scrim";
+    sc.onclick = close;
+    const m = document.createElement("div");
+    m.className = "st-modal media-modal";
+    m.setAttribute("role", "dialog");
+    m.setAttribute("aria-modal", "true");
+    m.setAttribute("aria-label", "کتابخانهٔ رسانه");
+    m.innerHTML = '<div class="m-hd"><h3>' + this.ic("image", 14) + 'کتابخانهٔ رسانه</h3><button class="iconbtn m-x" aria-label="بستن">' + this.ic("x", 15) + "</button></div>";
+    const bd = document.createElement("div");
+    bd.className = "m-bd";
+    bd.innerHTML = '<div class="cs-empty">در حال دریافت…</div>';
+    m.appendChild(bd);
+    m.querySelector(".m-x").onclick = close;
+    document.body.appendChild(sc);
+    document.body.appendChild(m);
+    const KIND_FA = {photo: "عکس", animation: "گیف", video: "ویدیو", audio: "موسیقی", voice: "ویس", document: "فایل"};
+    fetch("api/media", {headers: STReg._headers()}).then(r => r.json()).then(d => {
+      const items = (d && d.media) || [];
+      bd.innerHTML = "";
+      if(!items.length){ bd.innerHTML = '<div class="cs-empty">کتابخانه خالی است؛ از بخش «رسانه» داشبورد فایل بارگذاری کن.</div>'; return; }
+      const grid = this.el("div", "media-grid");
+      items.forEach(it => {
+        const cell = document.createElement("button");
+        cell.type = "button";
+        cell.className = "media-cell";
+        cell.title = (it.name || "") + " · " + (KIND_FA[it.kind] || "فایل");
+        const isImg = it.kind === "photo" || it.kind === "animation";
+        cell.innerHTML = (isImg && it.url ? '<img src="' + esc(it.url) + '" alt="" loading="lazy">' : '<span class="mk">' + this.ic(it.kind === "document" ? "file" : "image", 22) + "</span>") +
+          "<small>" + esc((it.name || "").slice(0, 18)) + "</small>";
+        cell.onclick = () => { onPick(it.id); close(); };
+        grid.appendChild(cell);
+      });
+      bd.appendChild(grid);
+      const none = this.el("button", "btn btn-sm", "بدون رسانه");
+      none.style.marginTop = "10px";
+      none.onclick = () => { onPick(""); close(); };
+      bd.appendChild(none);
+    }).catch(() => { bd.innerHTML = '<div class="cs-empty">دریافت کتابخانه ناموفق بود (فقط در حالت زنده در دسترس است).</div>'; });
+  },
+
+  /* ─────────── مودال کمکی عمومی (فرم‌های مستقل) ─────────── */
+  miniModal(title, bodyEl, footEls){
+    const sc = document.createElement("div");
+    sc.className = "st-scrim";
+    const m = document.createElement("div");
+    m.className = "st-modal";
+    m.setAttribute("role", "dialog");
+    m.setAttribute("aria-modal", "true");
+    m.setAttribute("aria-label", title);
+    m.innerHTML = '<div class="m-hd"><h3>' + this.esc(title) + '</h3><button class="iconbtn m-x" aria-label="بستن">' + this.ic("x", 15) + "</button></div>";
+    const bd = document.createElement("div");
+    bd.className = "m-bd";
+    if(typeof bodyEl === "string") bd.innerHTML = bodyEl; else bd.appendChild(bodyEl);
+    m.appendChild(bd);
+    if(footEls && footEls.length){
+      const ft = document.createElement("div");
+      ft.className = "m-ft";
+      footEls.forEach(x => ft.appendChild(x));
+      m.appendChild(ft);
+    }
+    const close = () => { [sc, m].forEach(x => x.remove()); };
+    m.querySelector(".m-x").onclick = close;
+    sc.onclick = close;
+    document.body.appendChild(sc);
+    document.body.appendChild(m);
+    m._close = close;
+    return m;
   },
 
   /* ─────────── انتخاب نود ─────────── */

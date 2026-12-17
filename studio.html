@@ -1,9 +1,9 @@
 <!DOCTYPE html>
 <!-- ═══════════════════════════════════════════════════════════════════
-  studio.html — استودیوی نسل جدید Azadi BotMaker (فاز ۳ — بازطراحی UI/UX)
-  محیط اصلی کاربر با سه سطح تعامل: ساده / بصری پیشرفته / توسعه و خطایابی.
-  این صفحه کاملاً افزوده است (قاعده فاز ۲: فقط افزودن) و index.html فعلی
-  بدون تغییر باقی می‌ماند تا مهاجرت تدریجی امکان‌پذیر باشد (تصمیم D8).
+  studio.html — استودیوی واحد Azadi BotMaker (نسخهٔ یکپارچه)
+  محیط یگانهٔ ساخت ربات: PDM 2 + رجیستری واحد + بوم گرافیکی + دیباگر.
+  استودیوی قدیمی (index.html + static/studio.js) در همین صفحه ادغام شده
+  و ورود به استودیو فقط از همین مسیر انجام می‌شود.
   اتصال قراردادی:
     • پالت اجزا از رجیستری واقعی ساخته می‌شود (/api/v2/registry → /api/caps،
       تصویر داخلی فقط در حالت نمونه‌اولیه).
@@ -20,7 +20,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
 <meta name="color-scheme" content="dark light">
-<title>استودیو — آزادی بات‌ساز</title>
+<title>استودیوی واحد — آزادی بات‌ساز</title>
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
 <style>
 @font-face{font-family:Vazirmatn;src:url(static/studio2/fonts/Vazirmatn-Regular.ttf)format("truetype");font-weight:400;font-display:swap}
@@ -31,21 +31,21 @@
 </head>
 <body>
 <div id="stApp" class="st-app" data-mode="visual">
-  <!-- نوار بالایی: نام ربات، وضعیت ذخیره، انتشار -->
+  <!-- نوار بالایی: بازگشت، ربات، نام، ذخیره، Undo/Redo، ابزارها، انتشار -->
   <header class="st-top" id="stTop"></header>
-  <!-- بدنه سه‌ستونه: پالت | بوم | اینسپکتور -->
+  <!-- بدنه سه‌ستونه: اینسپکتور (راست) | بوم (مرکز) | پالت (چپ) -->
   <div class="st-body">
-    <aside class="st-side st-palette" id="stPalette" data-open="false" aria-label="اجزای ربات"></aside>
+    <aside class="st-side st-inspector" id="stInspector" data-open="false" aria-label="تنظیمات"></aside>
     <main class="st-main" id="stMain">
       <div class="st-canvas-wrap" id="stCanvasWrap">
         <div class="st-canvas" id="stCanvas" tabindex="0" role="application" aria-label="بوم طراحی جریان"></div>
       </div>
       <div class="st-simple" id="stSimple" hidden></div>
     </main>
-    <aside class="st-side st-inspector" id="stInspector" data-open="false" aria-label="تنظیمات"></aside>
+    <aside class="st-side st-palette" id="stPalette" data-open="false" aria-label="اجزای ربات"></aside>
   </div>
-  <!-- نوار پایین جمع‌شونده: خطاها و اجرای آزمایشی -->
-  <section class="st-console" id="stConsole" aria-label="خطاها و اجرای آزمایشی"></section>
+  <!-- نوار پایین جمع‌شونده: وضعیت پروژه، خطاها و اجرای آزمایشی -->
+  <section class="st-console" id="stConsole" aria-label="وضعیت پروژه و دیباگر"></section>
   <div class="st-toast" id="stToast" role="status" aria-live="polite"></div>
   <div class="st-scrim" id="stScrim" hidden></div>
 </div>
