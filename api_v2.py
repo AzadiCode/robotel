@@ -80,6 +80,7 @@ PROD_TRANSPORT_OVERRIDE = None
 
 PDM_MAX_BYTES = 512 * 1024          # سقف سند جریان
 TEST_RATE_PER_MIN = 120             # سقف رویداد شبیه‌ساز در دقیقه برای هر ربات
+PDM_HISTORY_CAP = 5                 # آرشیو نسخه‌های ویرایش سند (بازگشتِ تغییر دستی/دستیار AI)
 
 
 # ═════════════════════════ مدیریت موتورهای هر ربات ═════════════════════════
@@ -105,9 +106,20 @@ def _rt(bot_id: str) -> _BotRT:
         return rt
 
 
+def _allow_private_http() -> bool:
+    """کلید استقراری AZADI_HTTP_ALLOW_PRIVATE — پیش‌فرض خاموش (امن).
+
+    برخی استقرارهای اختصاصی ربات‌ها را به APIهای «داخلی» شبکه وصل می‌کنند؛
+    فقط با این کلید صریح، هاست‌های خصوصی/http در موتور یکپارچه‌سازی مجاز
+    می‌شوند. در استقرار عمومی روشن نشود (قاعدهٔ SSRF — IC-1).
+    """
+    return os.environ.get("AZADI_HTTP_ALLOW_PRIVATE", "").strip().lower() in ("1", "true", "yes", "on")
+
+
 def _new_engine(path: str, transport) -> UniversalEngine:
     eng = UniversalEngine(db=path, transport=transport,
-                          http=SafeHttpClient(timeout_s=8))
+                          http=SafeHttpClient(timeout_s=8,
+                                              allow_private_hosts=_allow_private_http()))
     azadi_install(eng, secret=(SECRET_KEY or "azadi-local-secret"))
     return eng
 
@@ -320,7 +332,11 @@ def api_v2_pdm_get(uid, bot_id):
         return err
     doc = bot.get("pdm")
     if not isinstance(doc, dict):
-        return jsonify(error="هنوز جریان نسخهٔ ۲ برای این ربات ذخیره نشده است"), 404
+        # رباتِ موجودِ بدون سند نسخهٔ ۲ حالت عادی است (ربات تازه) — خطا نیست؛
+        # ۲۰۰ + doc=null تا مسیر طبیعی استودیو بدون نویز کنسول بیفتد.
+        return jsonify(doc=None, updated=None, issues=[],
+                       engine=bot.get("engine") or "v1",
+                       published=bool(bot.get("active")))
     rep = azadi_validate(_catalog_engine(), doc)
     return jsonify(doc=doc, updated=bot.get("pdm_updated"),
                    issues=_issues_short(rep), engine=bot.get("engine") or "v1",
@@ -333,15 +349,35 @@ def api_v2_pdm_put(uid, bot_id):
     """ذخیرهٔ سند جریان — منبع یگانهٔ حقیقت نسخهٔ ۲.
 
     سند همیشه ذخیره می‌شود؛ اما فقط سندِ معتبر در موتور آزمایشی بارگذاری
-    می‌شود تا ویرایش میانی کاربر را از اجرا بیاندازیم (گزارش شفاف برمی‌گردد).
+    می‌شود تا ویرایش میانی کاربر را از اجرا بی‌اندازیم (گزارش شفاف برمی‌گردد).
+    منطق ذخیره (دستی و اعمالِ دستیار AI) در _pdm_store مشترک است — بدون مسیر موازی.
     """
     bot, err = _own_bot_or_404(uid, bot_id)
     if err:
         return err
     body = request.get_json(silent=True) or {}
-    doc = body.get("doc")
+    out = _pdm_store(bot_id, bot, body.get("doc"))
+    if out.get("error"):
+        return jsonify(error=out["error"]), out["code"]
+    return jsonify(ok=out["ok"], loaded=out["loaded"], issues=out["issues"])
+
+
+def _pdm_fingerprint(doc: dict) -> str:
+    """اثر انگشت محتوایی سند (بدون فیلدهای نمایشی) — تشخیص «واقعاً عوض شد؟»"""
+    keys = ("workflows", "data", "bot", "events", "settings", "exec", "meta")
+    core_doc = {k: doc.get(k) for k in keys if isinstance(doc, dict)}
+    return hashlib.sha1(json.dumps(core_doc, sort_keys=True,
+                                   ensure_ascii=False).encode()).hexdigest()
+
+
+def _pdm_store(bot_id: str, bot: dict, doc, *, snapshot: bool = True):
+    """مسیر یگانهٔ ذخیرهٔ سند PDM 2 — ذخیرهٔ دستی استودیو و اعمالِ دستیار AI یکی است.
+
+    پیش از تغییرِ واقعی محتوا، نسخهٔ قبلی در pdm_history ربات آرشیو می‌شود
+    (حداکثر PDM_HISTORY_CAP نسخه) تا «امکان بازگشت» همیشه برقرار باشد.
+    """
     if not isinstance(doc, dict) or not isinstance(doc.get("workflows"), list):
-        return jsonify(error="سند PDM 2 نامعتبر است (workflows لازم است)"), 400
+        return {"error": "سند PDM 2 نامعتبر است (workflows لازم است)", "code": 400}
     doc = dict(doc)
     doc["id"] = str(bot["_id"])                     # شناسهٔ ربات = شناسهٔ سند
     doc.setdefault("view", {})                       # پیش‌فرض‌های نمایش استودیو
@@ -353,7 +389,15 @@ def api_v2_pdm_put(uid, bot_id):
     doc["data"].setdefault("tables", [])
     doc["data"].setdefault("relations", [])
     if len(json.dumps(doc, ensure_ascii=False)) > PDM_MAX_BYTES:
-        return jsonify(error="حجم سند جریان بیش از حد مجاز است"), 413
+        return {"error": "حجم سند جریان بیش از حد مجاز است", "code": 413}
+    old = bot.get("pdm")
+    if (snapshot and isinstance(old, dict) and isinstance(old.get("workflows"), list)
+            and _pdm_fingerprint(old) != _pdm_fingerprint(doc)):
+        entry = {"at": now(), "name": str(((old.get("meta") or {}).get("name")) or "")[:60],
+                 "doc": old}
+        db.bots.update_one({"_id": bot["_id"]},
+                           {"$push": {"pdm_history": {"$each": [entry],
+                                                     "$slice": -PDM_HISTORY_CAP}}})
     upd = {"$set": {"pdm": doc, "pdm_updated": now(), "updated": now()}}
     meta_name = str(((doc.get("meta") or {}).get("name")) or "").strip()
     if meta_name:
@@ -362,11 +406,48 @@ def api_v2_pdm_put(uid, bot_id):
     rep = azadi_validate(_catalog_engine(), doc)
     loaded = False
     if rep.get("ok"):
-        sync = _sync_test_doc(str(bot["_id"]),
+        sync = _sync_test_doc(bot_id,
                               db.bots.find_one({"_id": bot["_id"]}))
         loaded = bool(sync.get("ok"))
-    return jsonify(ok=bool(rep.get("ok")), loaded=loaded,
-                   issues=_issues_short(rep))
+    return {"ok": bool(rep.get("ok")), "loaded": loaded,
+            "issues": _issues_short(rep), "doc": doc}
+
+
+@app.get("/api/v2/bots/<bot_id>/pdm/history")
+@authed
+def api_v2_pdm_history(uid, bot_id):
+    """فهرست نسخه‌های آرشیوشدهٔ ویرایش سند (بدون محتوا) — پیش‌نیاز بازگشت."""
+    bot, err = _own_bot_or_404(uid, bot_id)
+    if err:
+        return err
+    hist = bot.get("pdm_history") or []
+    return jsonify(history=[{"at": h.get("at"), "name": h.get("name")}
+                            for h in hist[-PDM_HISTORY_CAP:][::-1]],
+                   current=str(((bot.get("pdm") or {}).get("meta") or {}).get("name") or ""))
+
+
+@app.post("/api/v2/bots/<bot_id>/pdm/restore")
+@authed
+def api_v2_pdm_restore(uid, bot_id):
+    """بازگشت به آخرین نسخهٔ آرشیوشدهٔ سند (واگرد ویرایش دستی/دستیار AI).
+
+    نسخهٔ فعلی هم پیش از بازگشت آرشیو می‌شود؛ بازگشتِ دوباره ممکن است.
+    """
+    bot, err = _own_bot_or_404(uid, bot_id)
+    if err:
+        return err
+    hist = bot.get("pdm_history") or []
+    if not hist:
+        return jsonify(error="نسخهٔ آرشیوشده‌ای برای بازگشت وجود ندارد"), 404
+    last = hist[-1]
+    db.bots.update_one({"_id": bot["_id"]},
+                       {"$pop": {"pdm_history": 1}})
+    bot = db.bots.find_one({"_id": bot["_id"]})
+    out = _pdm_store(bot_id, bot, last.get("doc"), snapshot=True)
+    if out.get("error"):
+        return jsonify(error=out["error"]), out["code"]
+    return jsonify(ok=out["ok"], loaded=out["loaded"],
+                   restored=last.get("at"), issues=out["issues"])
 
 
 # ═════════════════════════ شبیه‌ساز واقعی (فاز ۶ — بخش ۱) ═════════════════════════

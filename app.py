@@ -95,6 +95,7 @@ import blueprints                                # نقشه‌های آماده 
 import architect                                 # معمار: تشخیص، ساخت، خودآزمایی و پچ
 import games                                     # مرکز بازی گروهی (B1): مسیرهای /rt game + موتور
 import api_v2                                    # پل یکپارچه‌سازی نهایی: engine2+azadi+qa → مسیر اصلی
+import ai_studio                                 # دستیار هوشمند اختیاری استودیو (لایهٔ کمکی؛ موتور کاملاً مستقل از AI)
 
 
 

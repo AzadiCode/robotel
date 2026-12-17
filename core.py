@@ -55,9 +55,12 @@ from cryptography.fernet import Fernet
 MOTHER_TOKEN = os.environ["MOTHER_TOKEN"]            # توکن ربات مادر
 MONGO_URI    = os.environ.get("MONGO_URI", "").strip()  # خالی = حافظه‌ی موقت (ذخیره نمی‌شه)
 BASE_URL     = os.environ["BASE_URL"].rstrip("/")    # مثلا https://yourapp.onrender.com
-AI_BASE_URL  = re.sub(r"/chat/completions/?$", "", os.environ["AI_BASE_URL"].strip().rstrip("/"))
-AI_API_KEY   = os.environ["AI_API_KEY"]
-AI_MODEL     = os.environ["AI_MODEL"]
+# هوش مصنوعی کاملاً اختیاری است (مرحلهٔ پایانی — استقلال موتور):
+# خالی بودن = قابلیت‌های AI خاموش؛ ساخت/ویرایش/تست/انتشار ربات بدون آن کامل کار می‌کنند.
+AI_BASE_URL  = re.sub(r"/chat/completions/?$", "", os.environ.get("AI_BASE_URL", "").strip().rstrip("/"))
+AI_API_KEY   = os.environ.get("AI_API_KEY", "").strip()
+AI_MODEL     = os.environ.get("AI_MODEL", "").strip()
+AI_DISABLE   = os.environ.get("AI_DISABLE", "").strip().lower() in ("1", "true", "yes", "on")  # کلید خاموش‌کردن مدیریتی
 AI_CHAT_MODEL = os.environ.get("AI_CHAT_MODEL", "").strip() or AI_MODEL   # مدل گفتگوی داخل رباتا (می‌تونه سبک‌تر باشه)
 SECRET_KEY   = os.environ.get("SECRET_KEY", MOTHER_TOKEN)
 ADMIN_IDS    = {int(x) for x in re.findall(r"\d+", os.environ.get("ADMIN_IDS", ""))}

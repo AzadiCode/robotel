@@ -30,10 +30,19 @@ from urllib.parse import urlparse
 import requests
 
 from core import (
-    AI_API_KEY, AI_BASE_URL, AI_CHAT_MODEL, AI_MAX_TOKENS, AI_MODEL, BILLING, calc_cost, cut, db, _DIG,
+    AI_API_KEY, AI_BASE_URL, AI_CHAT_MODEL, AI_DISABLE, AI_MAX_TOKENS, AI_MODEL, BILLING, calc_cost, cut, db, _DIG,
     EDIT_COST, est_tokens, GEN_COST, _int, log, MAX_GLOBALS, MAX_NODES, MAX_PROMPT, MAX_STAFF,
     MAX_STARS, PAYMENTS, now as _core_now,
 )
+
+
+def ai_ready() -> bool:
+    """True = ارائه‌دهندهٔ هوش مصنوعی تنظیم شده و خاموش‌سازی مدیریتی فعال نیست.
+
+    نقطهٔ یگانهٔ حقیقت برای «روشن/خاموش بودن AI» — استودیو و موتور
+    بدون AI کامل کار می‌کنند (قرارداد استقلال موتور از AI).
+    """
+    return bool(AI_BASE_URL and AI_API_KEY and AI_MODEL) and not AI_DISABLE
 
 
 
@@ -2014,7 +2023,14 @@ def _rate_limit_retry(exc, messages, max_tokens, temperature, model):
 
 
 def llm_post(messages, max_tokens, temperature=0.4, timeout=120, model=None, max_models=None, total_timeout=None):
-    """فراخوانی سازگار با APIهای OpenAI؛ در خطای مدل، مدل بعدی AI_MODELS را امتحان می‌کند."""
+    """فراخوانی سازگار با APIهای OpenAI؛ در خطای مدل، مدل بعدی AI_MODELS را امتحان می‌کند.
+
+    اگر ارائه‌دهنده تنظیم نشده یا با AI_DISABLE خاموش شده باشد، همین‌جا
+    با خطای روشن رد می‌شود — همهٔ مسیرهای AI از همین گارد عبور می‌کنند.
+    """
+    if not ai_ready():
+        raise RuntimeError("هوش مصنوعی روی این سرور فعال نیست "
+                           "(AI_BASE_URL/AI_API_KEY/AI_MODEL تنظیم نشده یا AI_DISABLE=1 است)")
     message_cap = max(1000, min(7000, _int("AI_MAX_SINGLE_MESSAGE_CHARS", 5000)))
     if any(isinstance(m.get("content"), str) and len(m["content"]) > message_cap for m in messages):
         messages = _compact_messages_for_provider(messages, message_cap)

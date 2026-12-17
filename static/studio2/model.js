@@ -604,6 +604,36 @@ const STV1 = {
     return cfg;
   },
 
+  /* ═══════════ ادغام حفظ‌کار با کانفیگ v1 موجود (رفع حذف بی‌صدا) ═══════════
+     سند PDM بازنمایی کامل v1 نیست؛ قابلیت‌های فقط-v1 (تیکت، تگ، board،
+     list، media، join، desk، on_ref و…) در PDM جایی ندارند.
+     این متد خروجی toV1 را «روی» کانفیگ فعلی سرور سوار می‌کند تا:
+       ۱) کلیدهای سطح-بالای ناشناخته (desk/join/ref_text/on_ref/…) حفظ شوند؛
+       ۲) کلیدهای ناشناختهٔ هر نود مشترک (ticket/tag/board/list/…) حفظ شوند.
+     نودهای حذف‌شدهٔ کاربر حذف می‌مانند (فقط کلیدهای نود بازسازی‌شده کامل می‌شوند). */
+  toV1Merged(doc, cur){
+    const fresh = this.toV1(doc);              // ممکن است برای نودهای فقط-pdm2 خطا بدهد
+    if(!cur || typeof cur !== "object" || !cur.nodes){
+      return {cfg: fresh, keptTop: [], keptNodeKeys: []};
+    }
+    const out = STClone(fresh);
+    const keptTop = [], keptNodeKeys = [];
+    /* ۱) کلیدهای سطح-بالا که استودیو نمی‌سازد */
+    for(const k of Object.keys(cur)){
+      if(!(k in out)){ out[k] = STClone(cur[k]); keptTop.push(k); }
+    }
+    /* ۲) کلیدهای ناشناختهٔ هر نود مشترک — رفتارهای فقط-v1 همان نود برمی‌گردند */
+    for(const [id, nNew] of Object.entries(out.nodes || {})){
+      const nOld = cur.nodes[id];
+      if(!nOld || typeof nOld !== "object") continue;
+      for(const k of Object.keys(nOld)){
+        if(!(k in nNew)){ nNew[k] = STClone(nOld[k]); keptNodeKeys.push(id + "." + k); }
+      }
+    }
+    /* نکته: نودهایی که کاربر در استودیو حذف کرده در out نیستند و برنمی‌گردند. */
+    return {cfg: out, keptTop, keptNodeKeys};
+  },
+
   nodeToV1(n, wf, doc){
     const T = STReg.type(n.type) || {};
     const s = n.settings || {};

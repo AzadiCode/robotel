@@ -136,6 +136,9 @@ const STApp = {
     this.btnData = mk(STForms.ic("vars", 15), "iconbtn t-optional", "متغیرها و جداول");
     this.btnData.onclick = () => this.showData();
     t.appendChild(this.btnData);
+    this.btnAI = mk(STForms.ic("ai", 15), "iconbtn t-optional", "دستیار هوشمند (اختیاری)");
+    this.btnAI.onclick = () => this.aiPanel();
+    t.appendChild(this.btnAI);
     this.btnImport = mk(STForms.ic("down", 15), "iconbtn t-optional", "بارگذانی پروژه (فایل)");
     this.btnImport.onclick = () => this.importFile();
     t.appendChild(this.btnImport);
@@ -1069,12 +1072,23 @@ const STApp = {
     this._saveErr = false;
     if(this.live && this.botId){
       this._saved = false; this.refreshTop();
-      /* ۱) کانفیگ v1 (سازگار با موتور قدیمی و واگرد) — فقط اگر سند v1-سازگار باشد */
+      /* ۱) کانفیگ v1 (سازگار با موتور قدیمی و واگرد) — فقط اگر سند v1-سازگار باشد.
+         ادغام حفظ‌کار: قابلیت‌های فقط-v1 (تیکت/تگ/board/list/join/desk/…) که در PDM
+         بازنمایی ندارند، از کانفیگ فعلی سرور بازمی‌گردند — هرگز بی‌صدا حذف نمی‌شوند. */
       let v1ok = true;
+      let curCfg = null;
       try{
-        const cfg = STV1.toV1(STModel.doc);
+        const er = await fetch("api/bots/" + encodeURIComponent(this.botId) + "/export", {headers: STReg._headers()});
+        if(er.ok){ const ed = await er.json(); curCfg = ed.config || null; }
+      }catch(_e){ /* بدون کانفیگ فعلی: ادغام به fresh محدود می‌شود */ }
+      try{
+        const merged = STV1.toV1Merged(STModel.doc, curCfg);
+        if(merged.keptNodeKeys.length || merged.keptTop.length)
+          this.toast("حفظ شد: " + merged.keptNodeKeys.slice(0, 4).join("، ")
+                     + (merged.keptNodeKeys.length > 4 ? " و…" : "")
+                     + " (قابلیت‌های فقط-نسخهٔ-۱ از کانفیگ فعلی بازگردانده شدند)", "ok");
         const r = await fetch("api/bots/" + encodeURIComponent(this.botId) + "/config", {
-          method: "PUT", headers: STReg._headers(), body: JSON.stringify({config: cfg}),
+          method: "PUT", headers: STReg._headers(), body: JSON.stringify({config: merged.cfg}),
         });
         if(!r.ok){
           const e = await r.json().catch(() => ({}));
@@ -1314,6 +1328,172 @@ const STApp = {
   },
   closeModal(){ if(this._modal){ this._modal.forEach(x => x.remove()); this._modal = null; } },
 
+  /* ═══════════ دستیار هوشمند اختیاری (لایهٔ کمکی — موتور مستقل از AI) ═══════════ */
+  async aiStatus(){
+    if(this._aiStatus && Date.now() - (this._aiStatusAt || 0) < 15000) return this._aiStatus;
+    try{
+      const r = await fetch("api/v2/ai/status", {headers: STReg._headers()});
+      if(!r.ok) return null;
+      this._aiStatus = await r.json(); this._aiStatusAt = Date.now();
+      return this._aiStatus;
+    }catch(_){ return null; }
+  },
+  async aiPanel(){
+    const body = document.createElement("div");
+    body.className = "ai-panel";
+    body.innerHTML = '<div class="ai-load">در حال بررسی وضعیت دستیار…</div>';
+    this.modal("دستیار هوشمند (اختیاری)", body);
+    const st = await this.aiStatus(true);
+    if(!st){ body.innerHTML = '<div class="ai-msg err">وضعیت دستیار در دسترس نیست؛ اتصال سرور را بررسی کن. ساخت دستی استودیو کامل کار می‌کند.</div>'; return; }
+    this._aiStatus = st; this._aiStatusAt = Date.now();
+    const head = document.createElement("div");
+    head.className = "ai-head";
+    if(!st.configured){
+      head.innerHTML = '<div class="ai-msg">🟡 ارائه‌دهندهٔ هوش مصنوعی روی این سرور تنظیم نشده است — '
+        + 'همهٔ قابلیت‌های استودیو (ساخت، ویرایش، شبیه‌سازی، دیباگ، انتشار) <b>بدون AI</b> کامل در دسترس‌اند.</div>';
+      body.innerHTML = ""; body.appendChild(head); return;
+    }
+    /* تنظیمات: مدل + روشن/خاموش */
+    const models = st.models && st.models.length ? st.models : ["(پیش‌فرض سرور)"];
+    head.innerHTML =
+      '<div class="ai-row"><span class="ai-dot ok"></span><b>فعال</b>'
+      + '<label class="ai-toggle"><input type="checkbox" class="ai-en"' + (st.enabled ? " checked" : "") + '> روشن برای من</label>'
+      + '<select class="ai-model" aria-label="مدل">' + models.map(m => '<option value="' + STForms.esc(m) + '"' + (m === st.model ? " selected" : "") + '>' + STForms.esc(m) + "</option>").join("") + "</select>"
+      + '<span class="ai-usage">مصرف امروز: ' + (st.usage ? st.usage.count : 0) + "/" + (st.usage ? st.usage.limit : "?") + "</span></div>"
+      + '<div class="ai-help">درخواستت را به زبان خودت بنویس؛ دستیار فقط «نقشهٔ ساخت» می‌دهد — پیش‌نمایش قابل ویرایش می‌گیری، پس از تأییدت از مسیر همان موتور اصلی اعمال و تست می‌شود. قابلیت پشتیبانی‌نشده صادقانه اعلام می‌شود.</div>';
+    body.innerHTML = ""; body.appendChild(head);
+    if(!st.enabled){
+      const off = document.createElement("div");
+      off.className = "ai-msg";
+      off.innerHTML = 'دستیار از تنظیمات تو خاموش است. با فعال‌کردن «روشن برای من» دوباره در دسترس می‌شود؛ بقیهٔ استودیو بی‌تأثیر است.';
+      body.appendChild(off);
+    }
+    const ta = document.createElement("textarea");
+    ta.className = "ai-req"; ta.rows = 3;
+    ta.placeholder = "مثلاً: یک ربات ثبت‌نام بساز که نام و شماره و ایمیل بگیرد، ایمیل تکراری نپذیرد و بعد از ثبت، رسید بفرستد…";
+    body.appendChild(ta);
+    const modeRow = document.createElement("div");
+    modeRow.className = "ai-row ai-modes";
+    modeRow.innerHTML = ['["add","افزودن قابلیت"]', '["fix","اصلاح ربات فعلی"]', '["create","طراحی از صفر"]']
+      .map((x, i) => '<button type="button" class="btn btn-sm ai-mode" data-m="' + JSON.parse(x)[0] + '"' + (i === 0 ? " data-on=\"1\"" : "") + ">" + JSON.parse(x)[1] + "</button>").join("");
+    body.appendChild(modeRow);
+    const go = document.createElement("button");
+    go.className = "btn btn-primary"; go.style.width = "100%";
+    go.innerHTML = STForms.ic("ai", 14) + "طراحی کن";
+    body.appendChild(go);
+    const out = document.createElement("div");
+    out.className = "ai-out"; body.appendChild(out);
+    /* واگرد آخرین تغییر (دستی یا AI) */
+    if(this.live && this.botId){
+      const undo = document.createElement("button");
+      undo.className = "btn btn-sm"; undo.style.cssText = "width:100%;margin-top:10px";
+      undo.innerHTML = STForms.ic("undo", 13) + "بازگشت آخرین تغییر ذخیره‌شده";
+      undo.onclick = async () => {
+        try{
+          const r = await fetch("api/v2/bots/" + encodeURIComponent(this.botId) + "/pdm/restore", {method: "POST", headers: STReg._headers()});
+          const d = await r.json().catch(() => ({}));
+          if(!r.ok){ this.toast(d.error || "بازگشت ناموفق بود", "err"); return; }
+          const doc = await this.loadFromServer(this.botId);
+          if(doc){ STModel.load(doc); this.renderAll(); setTimeout(() => STCanvas.fit(), 40); }
+          this.toast("به نسخهٔ قبلی برگشت شد", "ok"); this.closeModal();
+        }catch(_){ this.toast("خطای شبکه در بازگشت", "err"); }
+      };
+      body.appendChild(undo);
+    }
+    modeRow.querySelectorAll(".ai-mode").forEach(b => b.onclick = () => {
+      modeRow.querySelectorAll(".ai-mode").forEach(x => x.removeAttribute("data-on"));
+      b.setAttribute("data-on", "1");
+    });
+    head.querySelector(".ai-en").onchange = async e => {
+      const r = await fetch("api/v2/ai/settings", {method: "POST", headers: STReg._headers(),
+        body: JSON.stringify({enabled: e.target.checked})});
+      if(r.ok){ this._aiStatus = null; this.aiPanel(); } else this.toast("تغییر تنظیم ناموفق بود", "err");
+    };
+    head.querySelector(".ai-model").onchange = async e => {
+      const r = await fetch("api/v2/ai/settings", {method: "POST", headers: STReg._headers(),
+        body: JSON.stringify({model: e.target.value})});
+      if(r.ok) this.toast("مدل دستیار: " + e.target.value, "ok"); else this.toast("انتخاب مدل ناموفق بود", "err");
+    };
+    go.onclick = async () => {
+      const req = ta.value.trim();
+      if(!req){ this.toast("درخواست را بنویس", "err"); return; }
+      const mode = (modeRow.querySelector('.ai-mode[data-on]') || {}).dataset?.m || "add";
+      go.disabled = true; go.innerHTML = 'در حال طراحی…';
+      out.innerHTML = '<div class="ai-load">دستیار در حال تحلیل درخواست و تطبیق با رجیستری واقعی است…</div>';
+      try{
+        const r = await fetch("api/v2/bots/" + encodeURIComponent(this.botId || "") + "/ai/plan", {method: "POST",
+          headers: STReg._headers(), body: JSON.stringify({request: req, mode})});
+        const d = await r.json().catch(() => ({}));
+        go.disabled = false; go.innerHTML = STForms.ic("ai", 14) + "طراحی کن";
+        if(!r.ok){ out.innerHTML = '<div class="ai-msg err">' + STForms.esc(d.error || "طرح‌سازی ناموفق بود") + "</div>"; return; }
+        this.aiRenderResult(out, d);
+      }catch(_){
+        go.disabled = false; go.innerHTML = STForms.ic("ai", 14) + "طراحی کن";
+        out.innerHTML = '<div class="ai-msg err">خطای شبکه در گفتگو با دستیار</div>';
+      }
+    };
+  },
+  aiRenderResult(out, d){
+    out.innerHTML = "";
+    this._aiDoc = d.doc || null;
+    const sec = (cls, html) => { const el = document.createElement("div"); el.className = cls; el.innerHTML = html; out.appendChild(el); return el; };
+    if(d.requirements && d.requirements.length)
+      sec("ai-sec", "<b>نیازمندی‌های استخراج‌شده:</b> " + d.requirements.map(x => '<span class="chip">' + STForms.esc(x) + "</span>").join(""));
+    if(d.ops && d.ops.applied && d.ops.applied.length){
+      const counts = d.ops.applied.reduce((m, o) => { m[o.op] = (m[o.op] || 0) + 1; return m; }, {});
+      const labels = {add_node: "نود تازه", set_settings: "ویرایش تنظیم", remove_node: "حذف",
+                      reconnect: "تغییر اتصال", set_start: "تعیین شروع", set_command: "دستور"};
+      sec("ai-sec", "<b>عملیات طرح:</b> " + Object.entries(counts).map(([k, v]) =>
+        '<span class="chip ok">' + (labels[k] || k) + " ×" + v + "</span>").join(""));
+    }
+    if(d.data_model && d.data_model.length)
+      sec("ai-sec", "<b>مدل داده:</b> " + d.data_model.map(t => '<span class="chip">جدول ' + STForms.esc(t.table || "") + " (" + (t.fields || []).length + " فیلد)</span>").join(""));
+    (d.unsupported || []).forEach(u => sec("ai-warn", "🟡 <b>" + STForms.esc(u.want) + "</b> — " + STForms.esc(u.why) + (u.alternative && u.alternative !== "—" ? " · جایگزین: " + STForms.esc(u.alternative) : "")));
+    if(d.ops && d.ops.rejected && d.ops.rejected.length)
+      d.ops.rejected.forEach(x => sec("ai-warn", "🟠 بخشی از طرح رد شد: " + STForms.esc(x.reason || "")));
+    (d.issues || []).forEach(i => sec("ai-err", "🔴 <b>" + STForms.esc(i.title || i.msg || "خطا") + "</b>" + (i.node ? " (نود " + STForms.esc(i.node) + ")" : "") + (i.hint ? " — " + STForms.esc(i.hint) : "")));
+    if(d.message) sec("ai-msg", STForms.esc(d.message));
+    if(d.ai) sec("ai-meta", "فراخوان مدل: " + (d.ai.calls || 1) + " · " + ((d.ai.elapsed_ms || 0) / 1000).toFixed(1) + " ثانیه" + (typeof d.ai.daily_left === "number" ? " · باقی‌ماندهٔ امروز: " + d.ai.daily_left : ""));
+    if(d.ok && d.doc){
+      const acts = document.createElement("div");
+      acts.className = "ai-acts";
+      const b1 = document.createElement("button");
+      b1.className = "btn"; b1.innerHTML = "باز کردن پیش‌نمایش در بوم (قابل ویرایش)";
+      b1.onclick = () => {
+        STModel.load(JSON.parse(JSON.stringify(d.doc)));
+        this._saved = false; this._dirty = true; this.renderAll();
+        setTimeout(() => STCanvas.fit(), 40);
+        this.closeModal(); this.toast("پیش‌نمایش دستیار در بوم باز شد — آزادانه ویرایش کن، بعد «اعمال و تست» یا ذخیرهٔ معمول", "ok");
+      };
+      const b2 = document.createElement("button");
+      b2.className = "btn btn-primary"; b2.innerHTML = STForms.ic("play", 13) + "اعمال و اجرای آزمایشی";
+      b2.onclick = () => this.aiApply(d.doc);
+      acts.appendChild(b1); acts.appendChild(b2); out.appendChild(acts);
+      if((d.issues || []).length) sec("ai-msg", "خطاها تا وقتی رفع نشوند، اعمال صورت نمی‌گیرد (جلوگیری از ذخیره/انتشار پروژهٔ ناقص).");
+    }
+  },
+  async aiApply(doc){
+    /* اعمال = همان مسیر ذخیرهٔ اصلی + تست واقعی موتور — پس از تأیید کاربر */
+    const send = doc || STModel.doc;
+    if(!send){ this.toast("سندی برای اعمال نیست", "err"); return; }
+    this.toast("در حال اعمال و تست واقعی…", "");
+    try{
+      const r = await fetch("api/v2/bots/" + encodeURIComponent(this.botId) + "/ai/apply", {method: "POST",
+        headers: STReg._headers(), body: JSON.stringify({doc: send})});
+      const d = await r.json().catch(() => ({}));
+      if(!r.ok){
+        this.toast(d.error || "اعمال ناموفق بود", "err");
+        if(d.issues && d.issues.length) this.aiPanel();
+        return;
+      }
+      const fresh = await this.loadFromServer(this.botId);
+      if(fresh){ STModel.load(fresh); this._dirty = false; this._saved = true; this.renderAll(); }
+      this.closeModal();
+      this.toast("اعمال شد و روی موتور واقعی تست شد — وضعیت: " + (d.run && d.run.status ? d.run.status : "؟"), "ok");
+      this.openConsole("test");
+    }catch(_){ this.toast("خطای شبکه در اعمال", "err"); }
+  },
+
   showWelcome(){
     const body = document.createElement("div");
     body.innerHTML = "<p style='line-height:2;color:var(--tx2);margin-bottom:12px'>به استودیوی جدید خوش آمدی. سه راه برای شروع داری:</p>";
@@ -1337,6 +1517,7 @@ const STApp = {
       this.toast("نمونه بارگذاری شد؛ حالت خطایابی را امتحان کن", "ok");
     }));
     body.appendChild(mk("بارگذاری فایل پروژه", "فایل پشتیبان یا پروژهٔ قدیمی (فرمت v1) را باز کن", () => { this.closeModal(); this.importFile(); }));
+    body.appendChild(mk("طراحی با دستیار هوشمند (اختیاری)", "درخواستت را به زبان خودت بنویس؛ پیش‌نمایش قابل ویرایش می‌گیری (نیاز به تنظیم ارائه‌دهندهٔ AI روی سرور)", () => { this.closeModal(); this.aiPanel(); }));
     if(this.live){
       body.appendChild(mk("ربات تازه (بدون هوش مصنوعی)", "یک پروژهٔ خالی رایگان بساز و همین‌جا در استودیو توسعه‌اش بده", async () => {
         const name = prompt("نام ربات:", "ربات تازه");
