@@ -502,6 +502,15 @@ const STApp = {
 
     const foot = document.createElement("div");
     foot.className = "ins-foot";
+    if(this.live){
+      const bBp = document.createElement("button");
+      const has = this._bps && this._bps.has(id);
+      bBp.className = "btn btn-sm" + (has ? " btn-danger" : "");
+      bBp.innerHTML = STForms.ic("timer", 13) + (has ? " حذف نقطهٔ شکست" : " نقطهٔ شکست");
+      bBp.title = "اجرای آزمایشی روی همین نود متوقف می‌شود (دیباگر)";
+      bBp.onclick = () => this.toggleBp(id);
+      foot.appendChild(bBp);
+    }
     const bDup = document.createElement("button");
     bDup.className = "btn btn-sm";
     bDup.innerHTML = STForms.ic("copy", 13) + " کپی نود";
@@ -577,6 +586,26 @@ const STApp = {
       this.renderTestPanel(b);
     } else {
       /* تاریخچه */
+      if(this.live && this.botId){
+        b.innerHTML = '<div class="cs-empty">در حال دریافت…</div>';
+        fetch("api/v2/bots/" + encodeURIComponent(this.botId) + "/runs", {headers: STReg._headers()})
+          .then(r => r.json()).then(d => {
+            const runs = (d && d.runs) || [];
+            if(!runs.length){ b.innerHTML = '<div class="cs-empty">هنوز اجرایی ثبت نشده. از تب «اجرای آزمایشی» شروع کن.</div>'; return; }
+            b.innerHTML = "";
+            runs.forEach(h => {
+              const it = document.createElement("div");
+              it.className = "hist-it";
+              it.style.cursor = "pointer";
+              const st = {completed: "✓ پایان", failed: "✕ خطا", waiting: "⏳ در انتظار", cancelled: "لغو شد", running: "در اجرا", pending: "در صف"}[h.status] || h.status;
+              it.innerHTML = "<span class=\"t\">" + new Date((h.created_at || 0) * 1000).toLocaleTimeString("fa-IR") + "</span><span>" +
+                STForms.esc(h.trigger || "—") + "</span><span>→ " + st + "</span><span style=\"color:var(--tx3)\">" + STForms.esc(String(h.run_id || "").split(":").pop()) + "</span>";
+              it.onclick = () => this.showRunDetail(h.run_id);
+              b.appendChild(it);
+            });
+          }).catch(() => { b.innerHTML = '<div class="cs-empty">خطا در دریافت تاریخچه.</div>'; });
+        return;
+      }
       if(!this._history || !this._history.length){ b.innerHTML = '<div class="cs-empty">هنوز اجرایی ثبت نشده. از تب «اجرای آزمایشی» شروع کن.</div>'; return; }
       this._history.slice().reverse().forEach(h => {
         const it = document.createElement("div");
@@ -587,35 +616,67 @@ const STApp = {
       });
     }
   },
+  async showRunDetail(runId){
+    if(!runId) return;
+    try{
+      const r = await fetch("api/v2/runs/" + encodeURIComponent(runId), {headers: STReg._headers()});
+      const d = await r.json();
+      if(d && d.run){
+        this._liveRun = {run: d.run, messages: [], paused: false, result: {run_id: runId}};
+        this.openConsole("test");
+        this.updateLivePanel();
+      }
+    }catch(_){ this.toast("دریافت جزئیات اجرا ناموفق بود", "err"); }
+  },
   ensureTestUI(){ this.openConsole("test"); },
 
   renderTestPanel(b){
     b.innerHTML = "";
+    const live = !!(this.live && this.botId);
     const bar = document.createElement("div");
     bar.className = "test-bar";
+    const evs = live ? [
+      ["start", "شروع (/start)"], ["message", "پیام متنی"], ["command", "دستور"],
+      ["callback", "کلیک دکمهٔ درخط"], ["media", "رسانه (عکس/فایل)"],
+      ["user", "تغییر کاربر آزمایشی"], ["webhook", "نتیجهٔ API (وب‌هوک امضاشده)"],
+      ["payment_ok", "پرداخت موفق تلگرام"], ["sandbox_pay", "بازگشت درگاه آزمایشی"],
+      ["update", "آپدیت خام تلگرام"],
+    ] : [
+      ["tg.start", "شروع (/start)"], ["tg.message.text", "پیام متنی"],
+      ["tg.command", "دستور"], ["sys.timeout", "انقضای انتظار"],
+    ];
     bar.innerHTML =
       '<div class="fld"><label>رویداد</label><select class="t-ev">' +
-        '<option value="tg.start">شروع (/start)</option>' +
-        '<option value="tg.message.text">پیام متنی</option>' +
-        '<option value="tg.command">دستور</option>' +
-        '<option value="sys.timeout">انقضای انتظار</option>' +
+        evs.map(function(x){ return '<option value="' + x[0] + '">' + x[1] + "</option>"; }).join("") +
       "</select></div>" +
-      '<div class="fld"><label>متن / پارامتر</label><input class="t-txt" type="text" placeholder="مثلاً: سلام یا /help"></div>' +
+      '<div class="fld"><label>متن / پارامتر / داده</label><input class="t-txt" type="text" placeholder="مثلاً: سلام، /help یا دادهٔ دکمه"></div>' +
       '<div class="fld"><label>نام کاربر آزمایشی</label><input class="t-user" type="text" value="کاربر نمونه"></div>' +
-      '<div class="fld" style="flex:0"><label>&nbsp;</label><label class="switch t-owner"><input type="checkbox"><span class="tr"></span>مالک</label></div>' +
+      (live
+        ? '<div class="fld" style="max-width:90px"><label>شناسهٔ کاربر</label><input class="t-uid" type="number" value="11"></div>'
+        : '<div class="fld" style="flex:0"><label>&nbsp;</label><label class="switch t-owner"><input type="checkbox"><span class="tr"></span>مالک</label></div>') +
       '<button class="btn btn-primary t-run">' + STForms.ic("play", 13) + ' اجرا</button>' +
+      (live ? '<button class="btn t-resume" disabled>' + STForms.ic("step", 13) + ' ادامه</button>' : "") +
       '<button class="btn t-step">' + STForms.ic("step", 13) + ' گام به گام</button>' +
       '<button class="btn t-stop" disabled>' + STForms.ic("stop", 13) + " توقف</button>" +
-      '<span class="help-t" style="flex-basis:100%">محیط Prototype — فقط دادهٔ آزمایشی؛ هیچ سرور و دادهٔ واقعی در کار نیست. (جانشین موقت /api/v2 …/test)</span>';
+      (live ? '<button class="btn t-reset">شروع دوبارهٔ گفتگو</button>' : "") +
+      '<span class="help-t" style="flex-basis:100%">' + (live
+        ? '<span class="live-badge">● موتور واقعی (engine2 + ماژول‌ها) — از سرور، همان مسیر وب‌هوک؛ دادهٔ آزمایشی کاملاً جدا از تولیدی است</span>'
+        : "محیط Prototype — فقط دادهٔ آزمایشی؛ هیچ سرور و دادهٔ واقعی در کار نیست. (جانشین موقت /api/v2 …/test)") + "</span>" +
+      '<div class="t-bps" style="flex-basis:100%"></div>';
     b.appendChild(bar);
     const out = document.createElement("div");
     out.className = "test-out";
     out.innerHTML = '<div class="t-log"><div class="cs-empty">خروجی اجرا همین‌جا نمایش داده می‌شود.</div></div><div class="t-vars"></div>';
     b.appendChild(out);
     bar.querySelector(".t-run").onclick = () => this.testRun(false);
-    bar.querySelector(".t-step").onclick = () => this.testRun(true);
+    bar.querySelector(".t-step").onclick = () => (this.live && this.botId) ? this.liveStep() : this.testRun(true);
+    const rb = bar.querySelector(".t-resume");
+    if(rb) rb.onclick = () => this.liveResume();
     bar.querySelector(".t-stop").onclick = () => this.testStop();
+    const rs = bar.querySelector(".t-reset");
+    if(rs) rs.onclick = () => { this._liveRun = null; STCanvas.clearRun(); this.liveSend({type: "start"}, {reset: true}); };
     this.testEls = {bar, out: out.querySelector(".t-log"), vars: out.querySelector(".t-vars")};
+    this.refreshBpChips();
     this.updateTestPanel();
   },
   testEvent(){
@@ -623,7 +684,7 @@ const STApp = {
     const type = el.querySelector(".t-ev").value;
     const txt = el.querySelector(".t-txt").value;
     const user = el.querySelector(".t-user").value || "کاربر نمونه";
-    const owner = el.querySelector(".t-owner input").checked;
+    const owner = el.querySelector(".t-owner input") ? el.querySelector(".t-owner input").checked : false;
     const ev = {
       id: "evt_" + Math.random().toString(16).slice(2, 8), type, source: "tg",
       chat_type: "private", chat: 1,
@@ -635,7 +696,106 @@ const STApp = {
     else if(type === "tg.message.text") ev.payload.text = txt;
     return ev;
   },
+
+  /* ═══════════ شبیه‌ساز زنده: ورودی → /api/v2/…/test → موتور واقعی ═══════════ */
+  liveInput(){
+    const el = this.consoleEl;
+    const type = el.querySelector(".t-ev").value;
+    const txt = (el.querySelector(".t-txt") || {value: ""}).value || "";
+    const inp = {type};
+    if(type === "start") inp.param = txt.trim();
+    else if(type === "command"){ const parts = txt.trim().replace(/^\//, "").split(/\s+/); inp.command = parts[0] || "help"; inp.param = parts.slice(1).join(" "); }
+    else if(type === "message") inp.text = txt;
+    else if(type === "callback") inp.data = txt.trim() || "btn_0_0";
+    else if(type === "media"){ inp.kind = "photo"; inp.caption = txt; }
+    else if(type === "user"){}
+    else if(type === "webhook"){ try{ inp.payload = JSON.parse(txt || "{}"); }catch(_){ inp.payload = {event: txt}; } }
+    else if(type === "payment_ok"){ inp.charge = txt.trim() || "ch_1"; inp.amount = 50; }
+    else if(type === "sandbox_pay"){ const t = txt.trim().split(/\s+/); inp.order_id = t[0] || ""; inp.ref = t[1] || "ref_1"; }
+    else if(type === "update"){ try{ inp.update = JSON.parse(txt); }catch(_){ inp.update = null; } }
+    return inp;
+  },
+  liveUser(){
+    const el = this.consoleEl;
+    const uid = parseInt((el.querySelector(".t-uid") || {value: "11"}).value, 10) || 11;
+    return {id: uid, first_name: (el.querySelector(".t-user") || {value: "کاربر نمونه"}).value || "کاربر نمونه", username: "test_user"};
+  },
+  async liveSend(inp, opts){
+    if(!this.botId) return null;
+    let input = inp || this.liveInput();
+    const lr = this._liveRun;
+    const waiting = lr && lr.run && lr.run.status === "waiting";
+    if(waiting && ["start", "command"].includes(input.type)){
+      const txt = (this.consoleEl.querySelector(".t-txt") || {value: ""}).value || "";
+      input = {type: "message", text: txt};
+    }
+    const body = Object.assign({input, user: this.liveUser(),
+      breakpoints: Array.from(this._bps || [])}, opts || {});
+    const r = await fetch("api/v2/bots/" + encodeURIComponent(this.botId) + "/test", {
+      method: "POST", headers: STReg._headers(), body: JSON.stringify(body)});
+    const d = await r.json().catch(() => ({}));
+    if(!r.ok){ this.toast(d.error || ("HTTP " + r.status), "err"); return null; }
+    this._liveRun = d;
+    this._history = this._history || [];
+    this._history.push({at: Date.now(), event: d.input + (input && input.text ? " «" + input.text + "»" : ""),
+      hops: (d.run && d.run.steps) || 0, ops: (d.run && d.run.ops) || 0, status: (d.run && d.run.status) || "—", run_id: d.result && d.result.run_id});
+    this.updateLivePanel();
+    this.renderConsoleTab2();
+    return d;
+  },
+  async liveDebug(action){
+    const rid = this._liveRun && this._liveRun.result && this._liveRun.result.run_id;
+    if(!rid){ this.toast("اجرایی برای کنترل نیست؛ اول «اجرا» را بزن", ""); return; }
+    const r = await fetch("api/v2/runs/" + encodeURIComponent(rid) + "/debug", {
+      method: "POST", headers: STReg._headers(), body: JSON.stringify({action})});
+    const d = await r.json().catch(() => ({}));
+    if(!r.ok || !d.ok){ this.toast((d && d.error) || "کنترل دیباگر ناموفق بود", "err"); return; }
+    this._liveRun = Object.assign({}, this._liveRun, {run: d.run, paused: d.paused, result: {run_id: rid, action: action, detail: ""}});
+    this.updateLivePanel();
+  },
+  liveStep(){ return this.liveDebug("step"); },
+  liveResume(){ return this.liveDebug("resume"); },
+  toggleBp(id){
+    this._bps = this._bps || new Set();
+    this._bps.has(id) ? this._bps.delete(id) : this._bps.add(id);
+    this.applyBpMarks();
+    this.refreshBpChips();
+    this.renderInspector();
+  },
+  applyBpMarks(){
+    if(!STCanvas.world) return;
+    const self = this;
+    STCanvas.world.querySelectorAll(".node").forEach(function(el){
+      el.classList.toggle("has-bp", !!(self._bps && self._bps.has(el.dataset.id)));
+    });
+  },
+  refreshBpChips(){
+    const box = this.consoleEl.querySelector(".t-bps");
+    if(!box) return;
+    const bps = this._bps || new Set();
+    if(!bps.size){ box.innerHTML = '<span style="font-size:10.5px;color:var(--tx3)">نقطهٔ شکست: از تنظیمات هر نود (دکمهٔ «نقطهٔ شکست») اضافه کن؛ اجرا همان‌جا متوقف می‌شود.</span>'; return; }
+    box.innerHTML = "";
+    const lbl = id => { const n = STModel.node(id); return (n && n.title ? n.title : id) + " (" + id + ")"; };
+    bps.forEach(id => {
+      const chip = document.createElement("span");
+      chip.className = "chip";
+      chip.innerHTML = '<span class="k" style="background:var(--err)"></span>' + STForms.esc(lbl(id)) + " ×";
+      chip.style.cursor = "pointer";
+      chip.title = "حذف نقطهٔ شکست";
+      chip.onclick = () => this.toggleBp(id);
+      box.appendChild(chip);
+    });
+  },
+
   testRun(stepping){
+    if(this.live && this.botId){
+      const lr = this._liveRun;
+      if(lr && lr.run && lr.run.status === "waiting"){ this.liveSend(); return; }
+      STCanvas.clearRun();
+      this._liveRun = null;
+      this.liveSend();
+      return;
+    }
     if(this.run && this.run.status === "waiting"){ this.testFeed(); return; }
     STCanvas.clearRun();
     const ev = this.testEvent();
@@ -676,6 +836,7 @@ const STApp = {
   },
   testStop(){
     clearTimeout(this.runTimer);
+    if(this.live && this.botId){ this.liveDebug("cancel"); return; }
     if(this.run){ STEngine.cancel(this.run); this.testFinish(); }
   },
   testFinish(){
@@ -687,6 +848,7 @@ const STApp = {
   },
   renderConsoleTab2(){ if(this.csTab === "hist") this.renderConsoleTab(); },
   updateTestPanel(){
+    if(this.live && this.botId){ this.updateLivePanel(); return; }
     if(!this.testEls || !this.run) return;
     const run = this.run;
     /* برچسب دکمهٔ اجرا در حالت انتظار */
@@ -757,6 +919,96 @@ const STApp = {
     scroller.scrollTop = scroller.scrollHeight;
   },
 
+  /* ═══════════ نمای زندهٔ اجرای واقعی (engine2 از سرور) ═══════════ */
+  updateLivePanel(){
+    if(!this.testEls) return;
+    const d = this._liveRun;
+    if(!d){ return; }
+    const run = d.run || {};
+    const waiting = run.status === "waiting";
+    const runBtn = this.consoleEl.querySelector(".t-run");
+    if(runBtn) runBtn.innerHTML = STForms.ic("play", 13) + (waiting ? " ادامه (ارسال پاسخ)" : " اجرا");
+    const stepBtn = this.consoleEl.querySelector(".t-step");
+    if(stepBtn) stepBtn.disabled = !(d.paused || waiting);
+    const resBtn = this.consoleEl.querySelector(".t-resume");
+    if(resBtn) resBtn.disabled = !d.paused;
+    const stopBtn = this.consoleEl.querySelector(".t-stop");
+    if(stopBtn) stopBtn.disabled = ["completed", "failed", "cancelled"].includes(run.status);
+    /* وضعیت نودها روی بوم از رد گام دیباگر */
+    STCanvas.clearRun();
+    const steps = (run.debug && run.debug.steps) || [];
+    steps.forEach(s => STCanvas.setRunState(s.node, s.error ? "error" : "done"));
+    if(waiting && run.node) STCanvas.setRunState(run.node, "waiting");
+    if(d.paused && run.node) STCanvas.setRunState(run.node, "run");
+    STCanvas.setCur(run.node);
+    /* سربرگ وضعیت */
+    const out = this.testEls.out;
+    out.innerHTML = "";
+    const head = document.createElement("div");
+    head.className = "tl-ev";
+    head.innerHTML = "status=<b>" + STForms.esc(run.status || "—") + "</b>" +
+      " · گام‌ها=" + (run.steps || 0) + " · عملیات=" + (run.ops || 0) + " · تلگرام=" + (run.tg_calls || 0) +
+      " · زمان=" + (run.active_ms || 0) + "ms" +
+      (d.paused ? ' · <span style="color:var(--warn)">⏸ توقف دیباگر روی «' + STForms.esc(run.node || "?") + "»</span>" : "") +
+      (waiting && run.waiting ? ' · <span style="color:var(--accent)">منتظر ورودی کاربر (' + STForms.esc(String(run.waiting.kind || "?")) + ")</span>" : "");
+    out.appendChild(head);
+    /* پیام‌های ضبط‌شدهٔ ربات */
+    (d.messages || []).forEach(m => {
+      if(m.op === "delete") return;
+      const dv = document.createElement("div");
+      dv.className = "tl-msg";
+      dv.innerHTML = '<div class="who">' + STForms.ic("message", 11) + (m.photo ? " تصویر + " : "") + (m.op === "edit" ? "ویرایش پیام" : "پیام ربات") + "</div>" +
+        '<div class="txt">' + (STForms.esc(m.text) || "…") + "</div>";
+      const visBtns = (m.buttons || []).filter(x => x.when !== false);
+      if(visBtns.length && (waiting || d.paused)){
+        const bb = document.createElement("div");
+        bb.className = "btns";
+        visBtns.forEach(x => {
+          const s = document.createElement("button");
+          s.className = "pv-btn";
+          s.textContent = (x.kind === "pay" ? "⭑ " : "") + (x.label || x.id);
+          s.onclick = () => this.liveSend({type: "callback", data: x.id});
+          bb.appendChild(s);
+        });
+        dv.appendChild(bb);
+      }
+      out.appendChild(dv);
+    });
+    /* رد گام دیباگر: نود، مسیر، زمان، خطا */
+    steps.slice(-12).forEach(s => {
+      const row = document.createElement("div");
+      row.className = "tl-step" + (s.error ? " err" : "");
+      const st_fa = {done: "✓", error: "✕"}[s.status] || "";
+      row.innerHTML = "<b>" + (s.seq || "·") + ". " + STForms.esc(s.title || s.node) + "</b>" +
+        '<span style="color:var(--tx3)">' + STForms.esc(s.node_type || "") + "</span>" +
+        "<span>مسیر: " + STForms.esc(s.path || "—") + "</span>" +
+        "<span>" + (s.duration_ms || 0) + "ms</span>" +
+        (s.error ? '<span style="color:var(--err)">' + STForms.esc((s.error.code || "") + " " + (s.error.msg || "")) + "</span>" : "");
+      out.appendChild(row);
+    });
+    /* گزارش ساخت‌یافتهٔ خطا (۸ عنصر) */
+    const err = d.report || null;
+    if(err){
+      const rep = document.createElement("div");
+      rep.className = "rep";
+      rep.innerHTML = "<h5>✕ " + STForms.esc(err.title || "خطای اجرا") + "</h5>" +
+        "<div>دسته: " + STForms.esc(err.category || "—") + " · شدت: " + STForms.esc(err.severity || "—") + " · مرحله: " + STForms.esc(err.stage || "—") +
+        (err.node ? " · نود: " + STForms.esc(err.node) : "") + "</div>" +
+        "<div>علت: " + STForms.esc(err.reason || "—") + "</div>" +
+        '<div class="sol">راهکار: ' + STForms.esc(err.solution || "—") + "</div>" +
+        (err.retry_hint ? "<div>تکرار تست: " + STForms.esc(err.retry_hint) + "</div>" : "");
+      out.appendChild(rep);
+    }
+    /* متغیرها (ماسک‌شده در سرور) */
+    const vars = this.testEls.vars;
+    const rows = (run.vars || []).map(v => ({scope: v.scope, k: v.k, v: v.v}));
+    vars.innerHTML = "<table class='vars-t'><tr><th>دامنه</th><th>نام</th><th>مقدار</th></tr>" +
+      rows.map(r => "<tr><td>" + STForms.esc(r.scope) + "</td><td>" + STForms.esc(r.k) + '</td><td class="v">' + STForms.esc(String(r.v)) + "</td></tr>").join("") +
+      (rows.length ? "" : "<tr><td colspan='3' style='color:var(--tx3)'>متغیری ثبت نشده</td></tr>") + "</table>";
+    const scroller = out.closest(".cs-body") || out;
+    scroller.scrollTop = scroller.scrollHeight;
+  },
+
   /* ═══════════ انتخاب و تغییرات ═══════════ */
   select(ids){
     this.sel = ids;
@@ -789,6 +1041,7 @@ const STApp = {
   renderAll(){
     if(this.mode === "simple") this.renderSimple();
     else STCanvas.render();
+    this.applyBpMarks();
     if(this.sel.length && !STModel.node(this.sel[0])){ this.sel = []; }
     this.renderInspector();
     this.renderConsoleTab();
@@ -816,6 +1069,8 @@ const STApp = {
     this._saveErr = false;
     if(this.live && this.botId){
       this._saved = false; this.refreshTop();
+      /* ۱) کانفیگ v1 (سازگار با موتور قدیمی و واگرد) — فقط اگر سند v1-سازگار باشد */
+      let v1ok = true;
       try{
         const cfg = STV1.toV1(STModel.doc);
         const r = await fetch("api/bots/" + encodeURIComponent(this.botId) + "/config", {
@@ -825,7 +1080,19 @@ const STApp = {
           const e = await r.json().catch(() => ({}));
           throw new Error(e.error || ("HTTP " + r.status));
         }
+      }catch(_err){ v1ok = false; }
+      /* ۲) سند PDM 2 — منبع یگانهٔ حقیقت نسخهٔ ۲ و مبنای موتور واقعی */
+      try{
+        const r = await fetch("api/v2/bots/" + encodeURIComponent(this.botId) + "/pdm", {
+          method: "PUT", headers: STReg._headers(), body: JSON.stringify({doc: STModel.doc}),
+        });
+        const d = await r.json().catch(() => ({}));
+        if(!r.ok) throw new Error(d.error || ("HTTP " + r.status));
         this._saved = true;
+        this._lastIssues = d.issues || [];
+        const errs = (d.issues || []).filter(i => i.severity === "error");
+        if(!d.ok) this.toast("ذخیره شد اما " + errs.length + " خطای اعتبارسنجی داری — تا اصلاحش، اجرا و انتشار ممکن نیست", "err");
+        if(!v1ok && d.ok) this.toast("ذخیرهٔ نسخهٔ ۲ کامل شد؛ بخش‌های نسخهٔ ۲ فقط روی موتور جدید اجرا می‌شوند", "");
       }catch(err){
         this._saveErr = true; this._saved = false;
         this.toast("ذخیره در سرور ناموفق: " + err.message, "err");
@@ -836,6 +1103,17 @@ const STApp = {
     this.refreshTop();
   },
   async loadFromServer(botId){
+    /* اول سند PDM 2 (منبع حقیقت نسخهٔ ۲)؛ بعد کانفیگ v1 قدیمی */
+    try{
+      const r = await fetch("api/v2/bots/" + encodeURIComponent(botId) + "/pdm", {headers: STReg._headers()});
+      if(r.ok){
+        const d = await r.json();
+        if(d.doc && d.doc.workflows){
+          if(d.engine === "v2" && d.published) this.toast("این ربات روی موتور جریان (نسخهٔ ۲) فعال است", "ok");
+          return d.doc;
+        }
+      }
+    }catch(_){}
     try{
       const r = await fetch("api/bots/" + encodeURIComponent(botId) + "/export", {headers: STReg._headers()});
       if(!r.ok) throw new Error("HTTP " + r.status);
@@ -891,7 +1169,7 @@ const STApp = {
     };
     inp.click();
   },
-  publish(){
+  async publish(){
     const issues = STModel.issues();
     const errs = issues.filter(i => i.sev === "error");
     if(errs.length){
@@ -900,11 +1178,112 @@ const STApp = {
       return;
     }
     if(this.live && this.botId){
-      fetch("api/bots/" + encodeURIComponent(this.botId) + "/activate", {method: "POST", headers: STReg._headers()})
-        .then(r => r.json()).then(d => { this.toast(d.ok === false ? (d.error || "خطا در انتشار") : "ربات منتشر شد", d.ok === false ? "err" : "ok"); })
-        .catch(() => this.toast("خطای شبکه در انتشار", "err"));
+      await this.saveNow();
+      this.toast("چرخهٔ انتشار روی موتور واقعی اجرا می‌شود…", "");
+      let d = await this._publishCall();
+      /* اگر پرداخت استفاده شده ولی پرچمش خاموش است، پیشنهاد روشن‌کردن شفاف */
+      if(d && d.status === "blocked"){
+        const pay = (d.issues || []).find(i => i.code === "PERM.PAYMENTS_OFF");
+        if(pay && !STModel.doc.meta.payments){
+          this._offerPayments(() => this.publish());
+          return;
+        }
+      }
+      this.showPublishResult(d);
     } else {
       this.toast("در محیط نمونه‌اولیه انتشار واقعی انجام نمی‌شود؛ خروجی فایل را نگه دار", "");
+    }
+  },
+  async _publishCall(){
+    try{
+      const r = await fetch("api/v2/bots/" + encodeURIComponent(this.botId) + "/publish", {
+        method: "POST", headers: STReg._headers(), body: JSON.stringify({note: "انتشار از استودیو"}),
+      });
+      return await r.json();
+    }catch(_){ return {ok: false, status: "failed", steps: [], issues: [{msg: "خطای شبکه"}]}; }
+  },
+  _offerPayments(retry){
+    const body = document.createElement("div");
+    body.innerHTML = "<p style='line-height:2;color:var(--tx2)'>در جریان این ربات «دریافت پرداخت» استفاده شده اما پرداخت در تنظیمات پروژه فعال نیست. چرخهٔ انتشار تا روشن‌شدنش باز است.</p>";
+    const foot = document.createElement("div");
+    foot.style.display = "flex"; foot.style.gap = "8px";
+    const yes = document.createElement("button");
+    yes.className = "btn btn-primary"; yes.textContent = "پرداخت را فعال کن و دوباره منتشر کن";
+    yes.onclick = () => { STModel.setMeta({payments: true}); this.closeModal(); this.saveNow().then(retry); };
+    const no = document.createElement("button");
+    no.className = "btn"; no.textContent = "فعلاً نه";
+    no.onclick = () => this.closeModal();
+    foot.appendChild(yes); foot.appendChild(no);
+    this.modal("فعال‌سازی پرداخت", body, foot);
+  },
+  showPublishResult(d){
+    if(!d) return;
+    const ok = d.status === "published";
+    const body = document.createElement("div");
+    const steps = (d.steps || []).map(s =>
+      "<div class='tl-step" + (s.ok ? "'" : " err'") + "'><b>" + STForms.esc(s.step) + "</b><span>" +
+      (s.ok ? "✓" : "✕") + " " + STForms.esc(s.detail || "") + "</span></div>").join("");
+    const issues = (d.issues || []).map(i =>
+      "<div class='iss' data-s='" + (i.severity === "error" ? "error" : "warn") + "'><span class='i-b'><b>" +
+      STForms.esc(i.msg || "") + "</b><span>" + STForms.esc(i.code || "") + "</span></span></div>").join("");
+    body.innerHTML =
+      "<div style='font-weight:700;color:" + (ok ? "var(--ok,#3fb26f)" : "var(--err)") + ";margin-bottom:8px'>" +
+      (ok ? "✔ نسخهٔ v" + (d.version || "?") + " منتشر شد" + (d.active ? " — ربات فعال است" : "") :
+        "✕ انتشار باز شد (" + STForms.esc(d.status || "?") + ")") + "</div>" +
+      (d.hint ? "<div class='help-t' style='margin-bottom:8px'>" + STForms.esc(d.hint) + "</div>" : "") +
+      steps + (issues ? "<div style='margin-top:8px'><b style='font-size:12px'>بررسی‌ها:</b>" + issues + "</div>" : "");
+    const foot = document.createElement("div");
+    foot.style.display = "flex"; foot.style.gap = "8px";
+    if(ok){
+      const hist = document.createElement("button");
+      hist.className = "btn"; hist.textContent = "تاریخچهٔ نسخه‌ها و بازگشت";
+      hist.onclick = () => { this.closeModal(); this.showReleases(); };
+      foot.appendChild(hist);
+    }
+    const close = document.createElement("button");
+    close.className = "btn btn-primary"; close.textContent = "بستن";
+    close.onclick = () => this.closeModal();
+    foot.appendChild(close);
+    this.modal("نتیجهٔ انتشار", body, foot);
+  },
+  async showReleases(){
+    const body = document.createElement("div");
+    body.innerHTML = '<div class="cs-empty">در حال دریافت…</div>';
+    this.modal("تاریخچهٔ انتشار", body);
+    try{
+      const r = await fetch("api/v2/bots/" + encodeURIComponent(this.botId) + "/releases", {headers: STReg._headers()});
+      const d = await r.json();
+      const rel = d.releases || [];
+      body.innerHTML = rel.length ? "" : '<div class="cs-empty">هنوز نسخه‌ای منتشر نشده.</div>';
+      rel.reverse().forEach(x => {
+        const row = document.createElement("div");
+        row.className = "li";
+        row.style.cssText = "display:flex;gap:8px;align-items:center;padding:8px 10px;border:1px solid var(--line);border-radius:8px;margin-bottom:6px;background:var(--bg2)";
+        const st = {published: "منتشرشده", blocked: "مسدود", failed: "ناموفق", rolled_back: "بازگشته"}[x.status] || x.status;
+        row.innerHTML = "<b>v" + x.version + "</b><span style='font-size:11px;color:var(--tx2)'>" + STForms.esc(st) +
+          (x.note ? " · " + STForms.esc(x.note) : "") + " · " + new Date((x.created_at || 0) * 1000).toLocaleString("fa-IR") + "</span>" +
+          (x.active ? " <span class='badge-new'>فعال</span>" : "");
+        body.appendChild(row);
+      });
+      const foot = document.createElement("div");
+      foot.style.display = "flex"; foot.style.gap = "8px"; foot.style.marginTop = "10px";
+      const back = document.createElement("button");
+      back.className = "btn btn-danger"; back.textContent = "بازگشت به نسخهٔ فعال قبلی";
+      back.onclick = async () => {
+        const r = await fetch("api/v2/bots/" + encodeURIComponent(this.botId) + "/rollback", {
+          method: "POST", headers: STReg._headers(), body: JSON.stringify({reason: "بازگشت از استودیو"})});
+        const d = await r.json().catch(() => ({}));
+        if(d.ok){
+          this.toast("به v" + d.to + " برگشتیم", "ok");
+          this.closeModal();
+          const doc = await this.loadFromServer(this.botId);
+          if(doc){ STModel.load(doc); this.sel = []; this.renderAll(); setTimeout(() => STCanvas.fit(), 60); }
+        } else { this.toast((d && d.error) || "بازگشت ممکن نشد", "err"); }
+      };
+      foot.appendChild(back);
+      body.appendChild(foot);
+    }catch(_){
+      body.innerHTML = '<div class="cs-empty">خطا در دریافت تاریخچه.</div>';
     }
   },
 
@@ -958,6 +1337,21 @@ const STApp = {
       this.toast("نمونه بارگذاری شد؛ حالت خطایابی را امتحان کن", "ok");
     }));
     body.appendChild(mk("بارگذاری فایل پروژه", "فایل پشتیبان یا پروژهٔ قدیمی (فرمت v1) را باز کن", () => { this.closeModal(); this.importFile(); }));
+    if(this.live){
+      body.appendChild(mk("ربات تازه (بدون هوش مصنوعی)", "یک پروژهٔ خالی رایگان بساز و همین‌جا در استودیو توسعه‌اش بده", async () => {
+        const name = prompt("نام ربات:", "ربات تازه");
+        if(name === null) return;
+        try{
+          const r = await fetch("api/bots/new", {method: "POST", headers: STReg._headers(),
+            body: JSON.stringify({name: (name || "ربات تازه").slice(0, 30)})});
+          const d = await r.json().catch(() => ({}));
+          if(!r.ok){ this.toast(d.error || "ساخت ربات ناموفق بود", "err"); return; }
+          const u = new URL(location.href);
+          u.searchParams.set("bot", d.bot.id);
+          location.href = u.toString();
+        }catch(_){ this.toast("خطای شبکه در ساخت ربات", "err"); }
+      }));
+    }
     this.modal("شروع کار", body);
   },
 

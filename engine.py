@@ -3032,6 +3032,9 @@ def sub_hook(bot_id):
     if request.headers.get("X-Telegram-Bot-Api-Secret-Token") != bot["secret"]:
         return "forbidden", 403
     upd = request.get_json(silent=True) or {}
+    if bot.get("engine") == "v2":                     # ربات موتور جریان جهانی (فاز ۴/۵)
+        import api_v2
+        return api_v2.hook_v2(bot, bot_id, upd)
     token, cfg = dec(bot["token_enc"]), bot["config"]
     env = None
     ad, ad_chat, ad_uid = None, 0, 0                                 # تبلیغ ربات‌ساز برای ورودی‌های جدید

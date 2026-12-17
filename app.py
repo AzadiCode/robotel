@@ -94,6 +94,7 @@ from webapp import app_export_doc, delete_app_data, lint_app
 import blueprints                                # نقشه‌های آماده (ربات + مینی‌اپ)
 import architect                                 # معمار: تشخیص، ساخت، خودآزمایی و پچ
 import games                                     # مرکز بازی گروهی (B1): مسیرهای /rt game + موتور
+import api_v2                                    # پل یکپارچه‌سازی نهایی: engine2+azadi+qa → مسیر اصلی
 
 
 

@@ -196,7 +196,10 @@ class IntegrationEngine:
         headers = {k: run.interp(v) for k, v in
                    _kv_list(spec.get("headers"))}
         headers.update(self._auth_headers(spec))
-        query = _kv_list(spec.get("query"), sep_kv="=")
+        # مقادیر پرس‌وجو هم مثل سربرگ/بدنه/نشانی درون‌یابی می‌شوند
+        # (خلأ فاز ۵ — فاز ۶/تست پذیرش srv آن را آشکار کرد)
+        query = [(k, run.interp(v)) for k, v in
+                 _kv_list(spec.get("query"), sep_kv="=")]
         if query:
             sep = "&" if "?" in url else "?"
             # مقادیر پرس‌وجو کدگذاری می‌شوند (فاصله/فارسی/…)

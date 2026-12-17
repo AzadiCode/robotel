@@ -501,3 +501,19 @@ svg{display:block}
 ::-webkit-scrollbar{width:9px;height:9px}
 ::-webkit-scrollbar-thumb{background:var(--line2); border-radius:99px; border:2px solid var(--panel)}
 ::-webkit-scrollbar-track{background:transparent}
+
+/* ═══════════════ یکپارچه‌سازی نهایی: شبیه‌ساز زنده و دیباگر ═══════════════ */
+.node.has-bp{box-shadow:0 0 0 2px var(--err,#e0564a) inset}
+.t-bps{display:flex;gap:6px;flex-wrap:wrap;flex-basis:100%;margin-top:2px}
+.t-bps .chip{cursor:pointer}
+.live-badge{display:inline-flex;align-items:center;gap:5px;font-size:10.5px;font-weight:500;color:var(--ok,#3fb26f);border:1px solid currentColor;border-radius:99px;padding:2px 10px}
+.tl-step{display:flex;gap:10px;align-items:baseline;padding:3px 10px;border-inline-start:2px solid var(--line);font-size:11px;flex-wrap:wrap}
+.tl-step b{font-weight:600}
+.tl-step.err{border-color:var(--err,#e0564a)}
+.tl-step .t-dur{color:var(--tx3);font-variant-numeric:tabular-nums}
+.rep{background:var(--bg2);border:1px solid var(--err,#e0564a);border-radius:10px;padding:8px 12px;margin:6px 0;font-size:11px;line-height:1.9}
+.rep h5{color:var(--err,#e0564a);margin:0 0 4px;font-size:12px}
+.rep .sol{color:var(--ok,#3fb26f)}
+.iss{display:flex;gap:8px;padding:6px 10px;border:1px solid var(--line);border-radius:8px;margin-bottom:5px;font-size:11px}
+.iss[data-s="error"]{border-color:var(--err,#e0564a)}
+.iss[data-s="warn"]{border-color:var(--warn,#e0a03f)}

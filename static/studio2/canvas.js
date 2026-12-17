@@ -373,7 +373,7 @@ const STCanvas = {
     const nodes = STModel.nodes;
     /* گروه‌ها */
     this.world.querySelectorAll(".st-group").forEach(g => g.remove());
-    (STModel.doc.view.groups || []).forEach(g => {
+    (STModel.doc.view && STModel.doc.view.groups || []).forEach(g => {
       const members = (g.nodes || []).filter(id => nodes[id]);
       if(members.length < 1) return;
       let x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;

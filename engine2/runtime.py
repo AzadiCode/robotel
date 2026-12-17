@@ -245,8 +245,20 @@ class Run:
         await self.run_loop()
 
     async def run_loop(self) -> None:
+        dbg = getattr(self.engine, "debugger", None)
+        if dbg is None:                           # مسیر عادی (بدون دیباگر)
+            while self.status == "running":
+                await self.step()
+            return
+        # حالت دیباگر (فاز ۶): نقطه گسترش خنثی — قبل/بعد هر گام
+        # ثبت رکورد و توقف روی نقطهٔ شکست؛ بدون دیباگر صفر اثر.
         while self.status == "running":
-            await self.step()
+            if dbg.before_step(self):
+                return                            # پارک روی breakpoint
+            try:
+                await self.step()
+            finally:
+                dbg.after_step(self)
 
     async def step(self) -> None:
         """یک گام کامل WC-1 — اجرای یک نود."""

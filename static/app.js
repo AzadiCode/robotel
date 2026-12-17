@@ -181,7 +181,10 @@ async function load(){
 async function sync(){ try{ takeMe(await api("/api/me")); return true; }catch(_){ return false; } }
 
 const TABS = [["studio", "studio", "استودیو"], ["bots", "bot", "ربات‌ها"], ["miniapp", "layers", "مینی‌اپ"], ["media", "photo", "رسانه"], ["userbot", "person", "یوزربات"], ["account", "wallet", "حساب"]];   // ساخت با AI در پنل استودیو است؛ صفحهٔ مستقل ساخت حذف شد
-$("#dpanel").innerHTML = TABS.map(([k, ic, t]) => `<button class="dn" data-go="${k}" aria-label="${t}" title="${t}">${IC[ic]}</button>`).join("");
+$("#dpanel").innerHTML = TABS.map(([k, ic, t]) => `<button class="dn" data-go="${k}" aria-label="${t}" title="${t}">${IC[ic]}</button>`).join("") +
+  /* استودیوی نسل جدید (موتور جریان نسخهٔ ۲) — ورودی اصلی از داک محصول */
+  (() => { const q = new URLSearchParams(location.search); const key = q.get("key");
+    return `<a class="dn" style="display:flex;position:relative;text-decoration:none" href="/studio.html${key ? "?key=" + encodeURIComponent(key) : ""}" aria-label="استودیوی جدید" title="استودیوی جدید (موتور جریان، شبیه‌ساز و دیباگر)">${IC.studio}<span style="position:absolute;inset-block-end:2px;inset-inline-end:3px;font-size:8px;background:var(--acc,#4da3ff);color:#fff;border-radius:6px;padding:0 4px;line-height:1.5">۲</span></a>`; })();
 function setDock(on){ $("#dock").classList.toggle("open", on); $("#dscrim").classList.toggle("on", on); }
 document.addEventListener("click", e => {
   const dk = e.target.closest("#dock");
